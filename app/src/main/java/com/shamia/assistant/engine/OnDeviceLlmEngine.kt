@@ -431,8 +431,17 @@ object OnDeviceLlmEngine {
             val abis = android.os.Build.SUPPORTED_ABIS.joinToString()
             throw IllegalStateException("Native MediaPipe runtime unavailable on this CPU ($abis). Use an ARM64 phone or local Ollama.")
         }
-        if (!verified.file.isFile || !ModelDownloadManager.hasValidBundleHeader(verified.file)) {
-            throw IllegalStateException("Model file '${verified.file.name}' is corrupted or missing a valid PK/TFL3 header. Delete and re-download it.")
+        val descFile = File(verified.file.parentFile, "model_descriptor.json")
+        val hasStoredSha256 = descFile.isFile && runCatching {
+            org.json.JSONObject(descFile.readText()).optString("sha256").length == 64
+        }.getOrDefault(false)
+        if (!verified.file.isFile ||
+            ModelDownloadManager.isTextOrErrorPayload(verified.file) ||
+            ModelDownloadManager.isAllZeroHeader(verified.file) ||
+            (!ModelDownloadManager.hasValidBundleHeader(verified.file) && !hasStoredSha256)
+        ) {
+            val hex = ModelDownloadManager.readHeaderHexPreview(verified.file)
+            throw IllegalStateException("Model file '${verified.file.name}' is corrupted (header: $hex). Delete and re-download it.")
         }
 
         val appCtx = context.applicationContext

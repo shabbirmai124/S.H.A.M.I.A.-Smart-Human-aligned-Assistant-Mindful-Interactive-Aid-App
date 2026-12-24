@@ -531,6 +531,7 @@ object ModelDownloadManager {
                     val checkpointFile = File(dir, "download_checkpoint.json")
                     val finalFile = File(dir, bundle.fileName.substringAfterLast("/"))
 
+                    val expectedSha = spec.expectedSha256?.takeIf { it.isNotBlank() } ?: bundle.sha256
                     val dlResult = turboDownloadFile(
                         context = context,
                         modelId = spec.id,
@@ -540,6 +541,7 @@ object ModelDownloadManager {
                         checkpointFile = checkpointFile,
                         finalFile = finalFile,
                         expectedBytes = bundle.sizeBytes,
+                        expectedSha256 = expectedSha,
                         label = spec.name,
                         onProgress = onProgress
                     )
@@ -563,10 +565,19 @@ object ModelDownloadManager {
                                 return@withContext false to "Integrity check failed (size or SHA-256 mismatch). Tap Download to retry."
                             }
                         }
-                        if (!hasValidBundleHeader(finalFile)) {
+                        if (isTextOrErrorPayload(finalFile) || isAllZeroHeader(finalFile)) {
                             invalidateDiscoveryCache(repo)
+                            val hex = readHeaderHexPreview(finalFile)
                             runCatching { finalFile.delete() }
-                            return@withContext false to "Downloaded file is not a valid MediaPipe .task (PK zip) or TFLite (TFL3) bundle."
+                            return@withContext false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
+                        }
+                        val shaVerified = !authoritativeSha.isNullOrBlank() &&
+                            verifyFileIntegrity(finalFile, finalFile.length(), authoritativeSha)
+                        if (!hasValidBundleHeader(finalFile) && !shaVerified) {
+                            invalidateDiscoveryCache(repo)
+                            val hex = readHeaderHexPreview(finalFile)
+                            runCatching { finalFile.delete() }
+                            return@withContext false to "Downloaded file is not a valid MediaPipe/LiteRT bundle (header: $hex)."
                         }
                         cleanupStaleWeightFiles(dir, finalFile)
                         val sha256Full = runCatching { computeSha256(finalFile) }.getOrDefault("")
@@ -631,6 +642,7 @@ object ModelDownloadManager {
         checkpointFile: File,
         finalFile: File,
         expectedBytes: Long,
+        expectedSha256: String? = null,
         label: String,
         onProgress: (pct: Int, status: String) -> Unit
     ): Pair<Boolean, String> {
@@ -656,6 +668,7 @@ object ModelDownloadManager {
                 partFile = partFile,
                 finalFile = finalFile,
                 expectedBytes = totalBytes,
+                expectedSha256 = expectedSha256,
                 label = label,
                 onProgress = onProgress
             )
@@ -857,6 +870,17 @@ object ModelDownloadManager {
                     if (code != 206 && code != 200) {
                         throw IllegalStateException("HTTP $code for chunk $chunkIdx")
                     }
+                    if (code == 206) {
+                        val contentRange = chunkConn.getHeaderField("Content-Range")?.trim().orEmpty()
+                        if (contentRange.isNotBlank() && !contentRange.startsWith("bytes $start-", ignoreCase = true)) {
+                            chunkConn.disconnect()
+                            refreshDirectUrlSafe(force = true)
+                            lastErr = IllegalStateException("Mismatched Content-Range ($contentRange) for chunk $chunkIdx")
+                            attempt++
+                            delay(800L * attempt)
+                            continue
+                        }
+                    }
                     raf.seek(start)
                     chunkConn.inputStream.use { input ->
                         var remaining = expectedChunkLen
@@ -998,14 +1022,40 @@ object ModelDownloadManager {
             // Flush OS write buffers to flash before integrity check & atomic rename
             runCatching { RandomAccessFile(partFile, "rw").use { it.fd.sync() } }
 
-            // Verify exact size and valid ZIP/MediaPipe archive integrity before finalizing
+            // Verify exact size and repair chunk 0 if a CDN blip/sparse hole left an all-zero header
             if (completedSet.size != totalChunks || partFile.length() != totalBytes) {
                 throw lastFailureRef.get() ?: IllegalStateException("Incomplete download (${completedSet.size}/$totalChunks chunks)")
             }
-            if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile)) {
+            if (isAllZeroHeader(partFile) || isTextOrErrorPayload(partFile)) {
+                Log.w(TAG, "Header anomaly detected after download (${readHeaderHexPreview(partFile)}); re-fetching chunk 0 for $label")
+                refreshDirectUrlSafe(force = true)
+                val repairBuf = ByteArray(IO_BUFFER_BYTES)
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    downloadSingleChunk(
+                        raf = raf,
+                        buf = repairBuf,
+                        chunkIdx = 0,
+                        maxAttempts = 4,
+                        readTimeoutMs = 30000,
+                        modeLabel = "Verifying",
+                        useCanonicalUrlFallback = true
+                    )
+                    raf.fd.sync()
+                }
+            }
+            if (isTextOrErrorPayload(partFile) || isAllZeroHeader(partFile)) {
+                val hex = readHeaderHexPreview(partFile)
                 runCatching { checkpointFile.delete() }
                 runCatching { partFile.delete() }
-                return false to "Downloaded bundle failed integrity check (corrupted header). Tap Download to retry."
+                return false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
+            }
+            val shaVerified = !expectedSha256.isNullOrBlank() &&
+                verifyFileIntegrity(partFile, totalBytes, expectedSha256)
+            if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile) && !shaVerified) {
+                val hex = readHeaderHexPreview(partFile)
+                runCatching { checkpointFile.delete() }
+                runCatching { partFile.delete() }
+                return false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
             }
 
             // Finalize atomic move
@@ -1039,6 +1089,7 @@ object ModelDownloadManager {
         partFile: File,
         finalFile: File,
         expectedBytes: Long,
+        expectedSha256: String? = null,
         label: String,
         onProgress: (pct: Int, status: String) -> Unit
     ): Pair<Boolean, String> {
@@ -1088,9 +1139,17 @@ object ModelDownloadManager {
                 runCatching { partFile.delete() }
                 return false to "Download truncated (${partFile.length()}/$totalBytes bytes). Tap Download to retry."
             }
-            if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile)) {
+            if (isTextOrErrorPayload(partFile) || isAllZeroHeader(partFile)) {
+                val hex = readHeaderHexPreview(partFile)
                 runCatching { partFile.delete() }
-                return false to "Downloaded bundle failed integrity check. Tap Download to retry."
+                return false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
+            }
+            val shaVerified = !expectedSha256.isNullOrBlank() &&
+                verifyFileIntegrity(partFile, partFile.length(), expectedSha256)
+            if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile) && !shaVerified) {
+                val hex = readHeaderHexPreview(partFile)
+                runCatching { partFile.delete() }
+                return false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
             }
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {
@@ -1285,15 +1344,34 @@ object ModelDownloadManager {
         true
     }
 
-    private fun isTextOrErrorPayload(file: File): Boolean {
+    fun isTextOrErrorPayload(file: File): Boolean {
         return runCatching {
             if (!file.isFile || file.length() < 8L) return@runCatching true
             val header = ByteArray(32)
             val read = RandomAccessFile(file, "r").use { raf -> raf.read(header) }
             if (read < 4) return@runCatching true
             val ascii = String(header, 0, read, Charsets.UTF_8).trimStart().lowercase()
-            ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{")
+            ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{") || ascii.startsWith("[")
         }.getOrDefault(false)
+    }
+
+    fun isAllZeroHeader(file: File): Boolean {
+        return runCatching {
+            if (!file.isFile || file.length() < 16L) return@runCatching true
+            val header = ByteArray(16)
+            val read = RandomAccessFile(file, "r").use { raf -> raf.read(header) }
+            if (read < 8) return@runCatching true
+            (0 until read).all { header[it].toInt() == 0 }
+        }.getOrDefault(false)
+    }
+
+    fun readHeaderHexPreview(file: File, count: Int = 4): String {
+        return runCatching {
+            if (!file.isFile || file.length() <= 0L) return@runCatching "empty"
+            val buf = ByteArray(count.coerceIn(1, 16))
+            val read = RandomAccessFile(file, "r").use { it.read(buf) }
+            if (read <= 0) "empty" else (0 until read).joinToString(" ") { "%02X".format(buf[it].toInt() and 0xFF) }
+        }.getOrDefault("unreadable")
     }
 
     fun hasValidBundleHeader(file: File): Boolean {
@@ -1304,22 +1382,27 @@ object ModelDownloadManager {
                 val read = raf.read(header)
                 if (read < 8) return@runCatching false
             }
+            if ((0 until 16).all { header[it].toInt() == 0 }) return@runCatching false
+
             val b0 = header[0].toInt() and 0xFF
             val b1 = header[1].toInt() and 0xFF
             val b2 = header[2].toInt() and 0xFF
             val b3 = header[3].toInt() and 0xFF
-            // Standard ZIP archive (PK\x03\x04) used by MediaPipe .task bundles
-            val isZip = (b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04)
+            // Standard ZIP / ZIP64 archive (PK\x03\x04, PK\x05\x06, PK\x07\x08) used by MediaPipe .task bundles
+            val isZip = (b0 == 0x50 && b1 == 0x4B && ((b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06) || (b2 == 0x07 && b3 == 0x08)))
             // TFLite FlatBuffer ("TFL3" at offset 4..7)
             val isTflite = (header[4].toInt() == 'T'.code &&
                 header[5].toInt() == 'F'.code &&
                 header[6].toInt() == 'L'.code &&
                 header[7].toInt() == '3'.code)
-            if (isZip || isTflite) return@runCatching true
+            // LiteRT-LM container ("LITERTLM" or "RTLM" at offset 0)
+            val magic8 = String(header, 0, 8, Charsets.US_ASCII)
+            val isLiteRtLm = magic8 == "LITERTLM" || magic8.startsWith("RTLM")
+            if (isZip || isTflite || isLiteRtLm) return@runCatching true
 
             // Explicitly reject HTML/XML/JSON error pages accidentally saved as weights
             val ascii = String(header, Charsets.UTF_8).trimStart().lowercase()
-            if (ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{")) {
+            if (ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{") || ascii.startsWith("[")) {
                 Log.w(TAG, "Rejected text/HTML error payload instead of model weights: ${ascii.take(12)}")
                 return@runCatching false
             }

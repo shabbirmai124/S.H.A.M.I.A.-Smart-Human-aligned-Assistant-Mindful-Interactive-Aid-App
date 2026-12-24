@@ -28,6 +28,21 @@ class ModelDownloadIntegrityTest {
             }
             assertTrue(ModelDownloadManager.hasValidBundleHeader(tflFile))
 
+            val liteRtLmFile = File(dir, "ok.litertlm").apply {
+                writeBytes("LITERTLM".toByteArray(Charsets.US_ASCII) + ByteArray(64))
+            }
+            assertTrue(ModelDownloadManager.hasValidBundleHeader(liteRtLmFile))
+
+            val rtlmFile = File(dir, "ok.task").apply {
+                writeBytes("RTLM".toByteArray(Charsets.US_ASCII) + ByteArray(64))
+            }
+            assertTrue(ModelDownloadManager.hasValidBundleHeader(rtlmFile))
+
+            val zeroFile = File(dir, "zeros.task").apply { writeBytes(ByteArray(64)) }
+            assertTrue(ModelDownloadManager.isAllZeroHeader(zeroFile))
+            assertFalse(ModelDownloadManager.hasValidBundleHeader(zeroFile))
+            org.junit.Assert.assertEquals("00 00 00 00", ModelDownloadManager.readHeaderHexPreview(zeroFile))
+
             val htmlFile = File(dir, "err.html").apply {
                 writeText("<!DOCTYPE html><html><body>404 Not Found</body></html>")
             }

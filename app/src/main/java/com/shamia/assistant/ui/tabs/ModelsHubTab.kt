@@ -383,16 +383,17 @@ fun ModelsHubTab(
 
                         Spacer(modifier = Modifier.width(8.dp))
                         if (isActive) {
+                            val isReady = spec.isBuiltInOffline || isInstalled
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = SapphireContainer,
-                                border = BorderStroke(1.dp, SapphirePulse),
+                                color = if (isReady) SapphireContainer else SurfaceVariantTone,
+                                border = BorderStroke(1.dp, if (isReady) SapphirePulse else AmberWarn),
                                 modifier = Modifier.heightIn(min = 40.dp)
                             ) {
                                 Text(
-                                    text = "Active",
+                                    text = if (isReady) "Active" else "Selected",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = SapphireBright,
+                                    color = if (isReady) SapphireBright else AmberWarn,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 )
                             }
@@ -428,119 +429,181 @@ fun ModelsHubTab(
                         val isLoadedInRam = state.loadedInRamModelId == spec.id
                         val isLoadingInRam = state.loadingInRamModelId == spec.id
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    when {
-                                        downloadInfo != null -> Unit
-                                        isInstalled -> pendingDeleteModelId = spec.id
-                                        safe -> startDownloadWithBgNotification(spec.id)
-                                    }
-                                },
-                                enabled = safe || isInstalled || downloadInfo != null,
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        isInstalled -> EmeraldOk
-                                        !safe -> CardBorder.copy(alpha = 0.5f)
-                                        else -> CardBorder
-                                    }
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("install_offline_${spec.id}")
+                        if (!isInstalled && downloadInfo == null && partialPct == null && !state.ensembleEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (isInstalled) Icons.Filled.DownloadDone else Icons.Filled.Download,
-                                    contentDescription = null,
-                                    tint = if (isInstalled) EmeraldOk else if (safe) TextPrimary else TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = when {
-                                        downloadInfo != null -> "${downloadInfo.first}%"
-                                        isInstalled -> "Downloaded"
-                                        partialPct != null -> "Resume ($partialPct%)"
-                                        !safe -> "Needs ${spec.minRamGb} GB RAM"
-                                        else -> "Download (${spec.sizeBadge})"
-                                    },
-                                    color = if (isInstalled) EmeraldOk else if (safe) TextPrimary else TextSecondary
-                                )
-                            }
-
-                            if (downloadInfo != null) {
                                 OutlinedButton(
-                                    onClick = { onPauseModelDownload(spec.id) },
-                                    border = BorderStroke(1.dp, AmberWarn),
+                                    onClick = { if (safe) startDownloadWithBgNotification(spec.id) },
+                                    enabled = safe,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    border = BorderStroke(1.dp, if (safe) CardBorder else CardBorder.copy(alpha = 0.5f)),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("pause_download_${spec.id}")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("install_offline_${spec.id}")
                                 ) {
-                                    Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = AmberWarn, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Pause", color = AmberWarn)
-                                }
-                            } else if (partialPct != null && !isInstalled) {
-                                OutlinedButton(
-                                    onClick = { onClearPartialDownload(spec.id) },
-                                    border = BorderStroke(1.dp, AmberWarn),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("reset_partial_${spec.id}")
-                                ) {
-                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Reset", tint = AmberWarn, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Reset", color = AmberWarn)
-                                }
-                            }
-
-                            if (isInstalled) {
-                                OutlinedButton(
-                                    onClick = { if (!isLoadedInRam && !isLoadingInRam) onPreloadModel(spec.id) },
-                                    border = BorderStroke(1.dp, if (isLoadedInRam) EmeraldOk else CardBorder),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("preload_ram_${spec.id}")
-                                ) {
-                                    Icon(Icons.Filled.Bolt, contentDescription = null, tint = if (isLoadedInRam) EmeraldOk else TextPrimary, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = null,
+                                        tint = if (safe) TextPrimary else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = when {
-                                            isLoadedInRam -> "In RAM"
-                                            isLoadingInRam -> "Loading..."
-                                            else -> "Load"
-                                        },
-                                        color = if (isLoadedInRam) EmeraldOk else TextPrimary
+                                        text = if (!safe) "Needs ${spec.minRamGb} GB" else "Download",
+                                        color = if (safe) TextPrimary else TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-
-                            if (!isInstalled && downloadInfo == null) {
                                 OutlinedButton(
                                     onClick = {
                                         pendingImportModelId = spec.id
                                         importTaskLauncher.launch(arrayOf("*/*"))
                                     },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     border = BorderStroke(1.dp, CardBorder),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("import_local_${spec.id}")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("import_local_${spec.id}")
                                 ) {
-                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Import .task", color = TextPrimary)
+                                    Text(
+                                        text = "Import .task",
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-
-                            if (state.ensembleEnabled) {
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 OutlinedButton(
-                                    onClick = { onToggleEnsembleMember(spec.id) },
-                                    border = BorderStroke(1.dp, if (inEnsemble) SapphirePulse else CardBorder),
+                                    onClick = {
+                                        when {
+                                            downloadInfo != null -> Unit
+                                            isInstalled -> pendingDeleteModelId = spec.id
+                                            safe -> startDownloadWithBgNotification(spec.id)
+                                        }
+                                    },
+                                    enabled = safe || isInstalled || downloadInfo != null,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            isInstalled -> EmeraldOk
+                                            !safe -> CardBorder.copy(alpha = 0.5f)
+                                            else -> CardBorder
+                                        }
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("install_offline_${spec.id}")
                                 ) {
-                                    Text(if (inEnsemble) "In Mix" else "+ Mix", color = if (inEnsemble) SapphireBright else TextSecondary)
+                                    Icon(
+                                        imageVector = if (isInstalled) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                                        contentDescription = null,
+                                        tint = if (isInstalled) EmeraldOk else if (safe) TextPrimary else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = when {
+                                            downloadInfo != null -> "${downloadInfo.first}%"
+                                            isInstalled -> "Downloaded"
+                                            partialPct != null -> "Resume ($partialPct%)"
+                                            !safe -> "Needs ${spec.minRamGb} GB RAM"
+                                            else -> "Download (${spec.sizeBadge})"
+                                        },
+                                        color = if (isInstalled) EmeraldOk else if (safe) TextPrimary else TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (downloadInfo != null) {
+                                    OutlinedButton(
+                                        onClick = { onPauseModelDownload(spec.id) },
+                                        border = BorderStroke(1.dp, AmberWarn),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pause_download_${spec.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Pause, contentDescription = "Pause", tint = AmberWarn, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Pause", color = AmberWarn)
+                                    }
+                                } else if (partialPct != null && !isInstalled) {
+                                    OutlinedButton(
+                                        onClick = { onClearPartialDownload(spec.id) },
+                                        border = BorderStroke(1.dp, AmberWarn),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("reset_partial_${spec.id}")
+                                    ) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Reset", tint = AmberWarn, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Reset", color = AmberWarn)
+                                    }
+                                }
+
+                                if (isInstalled) {
+                                    OutlinedButton(
+                                        onClick = { if (!isLoadedInRam && !isLoadingInRam) onPreloadModel(spec.id) },
+                                        border = BorderStroke(1.dp, if (isLoadedInRam) EmeraldOk else CardBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("preload_ram_${spec.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = if (isLoadedInRam) EmeraldOk else TextPrimary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = when {
+                                                isLoadedInRam -> "In RAM"
+                                                isLoadingInRam -> "Loading..."
+                                                else -> "Load"
+                                            },
+                                            color = if (isLoadedInRam) EmeraldOk else TextPrimary
+                                        )
+                                    }
+                                }
+
+                                if (!isInstalled && downloadInfo == null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            pendingImportModelId = spec.id
+                                            importTaskLauncher.launch(arrayOf("*/*"))
+                                        },
+                                        border = BorderStroke(1.dp, CardBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("import_local_${spec.id}")
+                                    ) {
+                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Import .task", color = TextPrimary)
+                                    }
+                                }
+
+                                if (state.ensembleEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onToggleEnsembleMember(spec.id) },
+                                        border = BorderStroke(1.dp, if (inEnsemble) SapphirePulse else CardBorder),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(if (inEnsemble) "In Mix" else "+ Mix", color = if (inEnsemble) SapphireBright else TextSecondary)
+                                    }
                                 }
                             }
                         }
