@@ -9,67 +9,104 @@ Runs open-weight language models entirely on-device on Android (MediaPipe GenAI 
 
 ---
 
+## Captured App Screenshots (Included in Repository)
+
+> **Note:** This headless cloud build environment has no Android emulator or ADB access, so no new live screenshots were captured here. The 3 images below are the real screenshots included in `public/assets/aistudio/` from earlier builds of S.H.A.M.I.A., documented honestly alongside the current architecture.
+
+### A. Models Hub — Primary LiteRT Targets & Integrity Check Handling
+![Models Hub screenshot showing Offline Core, SmolLM 135M, and Qwen 2.5 0.5B](public/assets/aistudio/image_d886af3d.png)
+
+- **What is shown:** The dark-only **Models** tab on a compact phone viewport with the **S.H.A.M.I.A.** top bar (speaker TTS toggle and overflow menu), bottom navigation (`HUD`, `Tasks` with pending count badge `2`, `Phone`, `Models`, `Vault`), and model cards for **Offline Core**, **SmolLM 135M**, and **Qwen 2.5 0.5B**.
+- **Visible features:** Each card displays its tier badge (`Rules Engine` vs. `Verified Target`), `Battery: Small` estimate, parameter/RAM requirements, **Use / Active** selector, **Download** trigger, and **Import .task** SAF file picker.
+- **Bug context & current fix:** The amber warning visible in this earlier screenshot (`Downloaded bundle failed integrity check (corrupted header)`) motivated updates in `ModelDownloadManager.kt`: single-pass SHA-256 verification (instead of hashing multi-GB files repeatedly), header hex diagnostics, rejecting true HTML/JSON error pages without false-positiving on binary headers containing `0x7B`/`0x5B`, accurate truncation byte reporting, and canonicalized path-traversal checks.
+
+### B. Earlier Models Catalog — Multi-Family Open-Weight Targets
+![Earlier Models catalog screenshot listing Qwen 3, MiniCPM-o, GLM-4, GPT-OSS, and Gemma 3](public/assets/aistudio/image_eb479e24.png)
+
+- **What is shown:** An earlier **Workspace & Controls → Models** drawer layout listing open-weight model entries (**Qwen 3 8B**, **Qwen 3 4B**, **MiniCPM-o 2.6 8B**, **GLM-4 9B**, **GPT-OSS 20B**, and **Gemma 3**) with `Use` / `Active` buttons and `Install Offline` triggers.
+- **Current mapping:** In the latest codebase, these larger models are preserved in `ModelCatalog.kt` under an honest **Experimental** tier (`not yet verified on physical hardware`) separated from the 5 primary ungated LiteRT targets, and are intended to run via local Ollama or SAF `.task` import rather than misleadingly claiming verified phone support.
+
+### C. Earlier Workspace & Controls — Hardware, Voice, Web Search & Ensemble
+![Earlier Workspace and Controls screenshot showing hardware summary, voice selector, web search, and ensemble toggles](public/assets/aistudio/image_f7f98c08.png)
+
+- **What is shown:** An earlier **Models** panel displaying **Device Safety & Hardware** (`RAM`, `Cores`, `OOM Protected`), **Clear Natural Voice** (`Female` / `Male` selector), **Real-Time Google Search**, **Multi-Model Ensemble (3)**, and the **Compatible Models** filter (`Show All`).
+- **Current mapping:** All of these controls now live in `ModelsHubTab.kt` with cleaner Material 3 hierarchy: collapsible key-value hardware details (`Memory`, `Profile`, `Device`, `CPU`, `In RAM`), a single-line `Female` / `Male` segmented voice selector, switches for **Interaction Sound Effects**, **Web Search Grounding** (OFF by default; deduplicated to a single request per turn in `ShamiaViewModel.kt`), and **Multi-Model Ensemble**.
+
+---
+
 ## Interface & Architecture Gallery (12 Detailed Diagrams)
 
 ### 1. Main HUD Instrument Panel (Dark-Only v1)
-Shows the status dial, active model selector, live RAM/size/battery/network telemetry strip, quick actions, streaming message bubble with `tok/s` + latency + battery chip, collapsed `"Show plan"` toggle, process-death-safe draft composer, and red Stop button.
-
 ![Main HUD Instrument Panel](docs/images/01_hud_main.svg)
 
-### 2. Agent Loop — Expanded "Show plan" Trace
-Explicit `PLAN -> ACT -> OBSERVE -> REFLECT` trace panel capped at **5 tool calls per turn** with a **single structured retry** on recoverable failures.
+- **What it shows:** The primary chat workspace (`ShamiaHudScreen.kt` + `HudConversationPane.kt`) featuring the status dial (`Tap to speak`), active model selector pill with short name and size badge, live RAM/network/status indicator, quick suggestion cards on empty state, streaming response cards, process-death-safe draft composer (`SavedStateHandle`), mic button, tonal Web Search toggle, and red Stop button.
+- **Key features:** 16ms frame-paced streaming via a `CONFLATED` `Channel`, honest labeling when `Offline Core` responds, single-row top bar with TTS mute/unmute and overflow menu (`New Chat`, `Hands-Free Voice Mode`, `Profile & Name`).
 
+### 2. Agent Loop — Expanded "Show plan" Trace
 ![Agent Loop Expanded Trace](docs/images/02_agent_plan_trace.svg)
 
-### 3. Models Hub — 5 Primary LiteRT Targets & Experimental Tier
-Distinguishes the 5 primary ungated LiteRT targets from experimental models not yet verified on physical hardware, with `Battery: Small / Medium / Large` chips, resumable chunked download progress, Pause/Reset controls, and local `.task` import.
+- **What it shows:** The collapsible `PLAN -> ACT -> OBSERVE -> REFLECT` execution trace emitted by `AgentLoop.kt` and `AgentToolRegistry.kt`.
+- **Key features:** Caps execution at **5 tool calls per turn**, supports **1 structured retry** on recoverable failures, routes math/notes/web lookups cleanly, respects `PermissionCapability.MANAGE_MEMORY` before saving agent notes, and reuses a single cached web search result per turn instead of duplicating requests.
 
+### 3. Models Hub — 5 Primary LiteRT Targets & Experimental Tier
 ![Models Hub](docs/images/03_models_hub.svg)
 
-### 4. Vault → Memory Tab (SQLite Tier-2 Persistence)
-Local SQLite (`databases/shamia_memory.db`) persistent memory with category tags, parameterized keyword search, inline add/edit/delete dialogs, and empty states.
+- **What it shows:** The structured catalog screen (`ModelsHubTab.kt` + `ModelsHubExtras.kt`) separating the **5 primary ungated LiteRT targets** from experimental models and built-in `Offline Core`.
+- **Key features:** Shows `Battery: Small / Medium / Large` chips, OOM-protected compatibility filtering, `Show All` toggle, 3-stream resumable chunked downloads with Pause/Resume/Reset (`ModelDownloadManager.kt` + `ModelBackgroundService.kt`), foreground service + wake lock continuity, automatic post-download RAM preloading, local `.task`/`.bin` SAF import, offline STT/TTS voice manifest downloads, custom HF repo entry, and local Ollama endpoint testing.
 
+### 4. Vault → Memory Tab (SQLite Tier-2 Persistence)
 ![Memory Tab](docs/images/04_memory_tab.svg)
 
-### 5. Vault → Executor-Layer Permission Vault
-`ASK` / `ALLOW` / `DENY` per capability enforced directly inside `DeviceExecutor.execute()`. Direct callers cannot bypass `DENY` or unconfirmed `ASK`.
+- **What it shows:** The persistent local memory manager (`MemoryStore.kt` + `MemoryTab.kt`) inside the **Vault** tab.
+- **Key features:** Stores records strictly on-device in SQLite (`databases/shamia_memory.db`) with category tags, parameterized `LIKE` keyword search (SQL-injection safe), add/edit/delete dialogs, empty states, and JSON export support.
 
+### 5. Vault → Executor-Layer Permission Vault
 ![Permission Vault](docs/images/05_permission_vault.svg)
 
-### 6. Vault → Data Controls (ZIP Export & Wipe All Data)
-Local storage summary, SAF ZIP backup export (`memories.json` + `vault_data.json`), and confirmation-gated full local wipe.
+- **What it shows:** The per-capability policy control panel (`VaultTab.kt`) governing Phone Dialer, App Launcher, Phone Hardware Controls, Music & Media, Alarms & Timers, Tasks & Notes Memory, and Voice Microphone.
+- **Key features:** Enforces `Ask` / `Allow` / `Deny` directly inside `DeviceExecutor.execute()`. Direct callers cannot bypass `DENY` or unconfirmed `ASK`, and agent-triggered note creation checks `MANAGE_MEMORY` before mutating local notes or SQLite memory.
 
+### 6. Vault → Data Controls (ZIP Export & Wipe All Data)
 ![Data Controls](docs/images/06_data_backup_wipe.svg)
 
-### 7. Optional Web Search — Citations & Sanitization Pipeline
-Disabled by default. Uses `HtmlCompat.fromHtml(..., FROM_HTML_MODE_LEGACY)`, strips `<script>`/`<style>`, enforces 8s per-source / 15s total timeouts (keeping partial results), filters bodies `< 40` chars, deduplicates normalized titles, ranks `Wikipedia > DuckDuckGo > News`, and renders `[1]`/`[2]` citation chips.
+- **What it shows:** Local backup and reset controls inside the **Vault → Data** sub-tab.
+- **Key features:** Summarizes local counts (memories, tasks, notes), exports a SAF ZIP archive containing `memories.json` + `vault_data.json`, and provides a confirmation-gated **Wipe All Data** action that cancels generation, pauses active downloads so background jobs cannot write back preferences, clears SQLite + `SharedPreferences`, and resets the session cleanly.
 
+### 7. Optional Web Search — Citations & Sanitization Pipeline
 ![Web Search Citations](docs/images/07_web_citations.svg)
 
-### 8. Phone Controls & AudioFocus Behavior
-Hardware toggles (Camera2 LED torch with pure-white screen-torch fallback, real OS DND readback, Wi-Fi/Bluetooth system panel intents, window brightness, countdown alarm) plus transient AudioFocus management during TTS playback.
+- **What it shows:** The opt-in web grounding pipeline (`WebSearchClient.kt`), **disabled by default**.
+- **Key features:** Strips `<script>`/`<style>`, decodes entities with `HtmlCompat.fromHtml(..., FROM_HTML_MODE_LEGACY)`, enforces 8s per-source / 15s total timeouts (retaining partial results), drops snippets under 40 chars or unsafe URL schemes, deduplicates normalized titles/URLs, ranks `Wikipedia > DuckDuckGo > News`, renders clickable `[1]`/`[2]` citation chips, and executes at most once per turn.
 
+### 8. Phone Controls & AudioFocus Behavior
 ![Phone Controls](docs/images/08_phone_controls.svg)
 
-### 9. Tasks, Notes, Daily Routine & Syllabus Planner
-Tracks pending/completed tasks, quick notes, routine blocks, and university syllabus entries persisted locally in `shared_prefs/shamia_private_vault_v1.xml`.
+- **What it shows:** Hardware control tiles and audio focus management (`PhoneAndVaultTab.kt`, `DeviceExecutor.kt`, `VoiceAssistantEngine.kt`).
+- **Key features:** Camera2 rear LED torch with full-brightness white screen-torch fallback (with navigation-bar-safe **Turn Off Torch** button), real Android DND status readback, Wi-Fi/Bluetooth system panel intents, window brightness control, countdown timers/alarms (with clean punctuation when no user nickname is set), ambient synth playback, and transient AudioFocus management during TTS playback.
 
+### 9. Tasks, Notes, Daily Routine & Syllabus Planner
 ![Tasks and Planner](docs/images/09_tasks_planner.svg)
 
-### 10. System Architecture (MVVM + Agent Loop + On-Device LLM)
-Layered architecture showing UI → `ShamiaViewModel` (`SavedStateHandle`, 16ms `CONFLATED` `Channel` streaming token batching, `fallbackEvents`) → `AgentLoop` / `AgentToolRegistry` / `OnDeviceLlmEngine` / `MemoryStore` / `DeviceExecutor`.
+- **What it shows:** The productivity planner (`PlannerTab.kt` + `RoutineSyllabusStore.kt`).
+- **Key features:** Manages pending/completed tasks (with high-priority flags and bottom-bar badge count), quick notes, daily routine blocks (`Routine`, `Class`, `Study`), and university syllabus entries persisted locally in `shared_prefs/shamia_private_vault_v1.xml`, plus one-tap study-plan generation sent to the HUD.
 
+### 10. System Architecture (MVVM + Agent Loop + On-Device LLM)
 ![System Architecture](docs/images/10_system_architecture.svg)
 
-### 11. Security & Trust Boundary Map
-Exact manifest permissions, `modelId` allowlist regex (`^[a-z0-9._-]+$`), canonicalized `filesDir/models/<id>/` containment, `StatFs` 500 MB precheck, PK/TFL3 magic-byte & SHA-256 verification, and executor-layer Vault gate.
+- **What it shows:** End-to-end layered architecture connecting Jetpack Compose UI → `ShamiaViewModel` (`SavedStateHandle`, `StateFlow`, 16ms streaming channel) → `ModelBackgroundHub`/`ModelBackgroundService`, `AgentLoop`/`AgentToolRegistry`, `OnDeviceLlmEngine`, `MemoryStore`, `RoutineSyllabusStore`, `WebSearchClient`, and `DeviceExecutor`.
+- **Key features:** Keeps long-running downloads and RAM preloading scoped to the foreground service lifecycle with seamless state transitions into `activePreloadJob` tracking.
 
+### 11. Security & Trust Boundary Map
 ![Security Trust Boundary](docs/images/11_security_trust_boundary.svg)
 
-### 12. Design System Tokens & WCAG AA Contrast
-Centralized `Theme.kt` elevation hierarchy (`#06090F` -> `#0E1520` -> `#162030` -> `#1F2C40`), semantic accent discipline (violet strictly for `THINKING`, red strictly for errors/Stop), 2-family typography scale (`SansSerif` 16/24sp body, `Monospace` 11–13sp telemetry), 4/8dp grid, and `>= 48dp` touch targets.
+- **What it shows:** Trust boundaries across manifest permissions, network opt-in, local storage, and native model loading.
+- **Key features:** Enforces `modelId` and `voiceId` allowlist regex (`^[a-z0-9._-]+$`), canonicalized containment under `filesDir/models/<id>/` and `filesDir/voices/<id>/` (including cache deletion), `StatFs` 500 MB storage safety margin, single-pass SHA-256 verification, text-vs-binary header checks, OOM guard (`availRAM >= model × 1.3`), and executor-layer Vault policy enforcement.
 
+### 12. Design System Tokens & WCAG AA Contrast
 ![Design System Tokens](docs/images/12_design_system_tokens.svg)
+
+- **What it shows:** The centralized token system in `ui/theme/Theme.kt` verified by `ThemeContrastTest`.
+- **Key features:** Dark-only v1 surface elevation (`#06090F` -> `#0E1520` -> `#162030` -> `#1F2C40`), strict semantic accents (violet for `THINKING`, red for errors/Stop), 2-family typography scale (`SansSerif` body + `Monospace` telemetry), 4/8dp spacing grid, `>= 48dp` interactive touch targets, and zero hardcoded `Color(0x...)` literals outside `Theme.kt`.
 
 ---
 
