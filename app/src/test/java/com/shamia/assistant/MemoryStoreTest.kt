@@ -57,4 +57,24 @@ class MemoryStoreTest {
         store.clearAll()
         assertEquals(0, store.listMemories().size)
     }
+
+    @Test
+    fun wildcardSearchIsEscapedAndVaultExportHandlesCorruptedPrefs() {
+        store.addMemory("Completed 100% of unit review", "Study")
+        store.addMemory("Completed 1000 reps", "Fitness")
+        assertEquals(1, store.searchMemories("100%").size)
+        assertEquals(0, store.searchMemories("_%").size)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("shamia_local_ledger", Context.MODE_PRIVATE)
+        prefs.edit().putString("tasks_json", "{corrupted-not-array").putString("notes_json", "").commit()
+        val vaultStore = com.shamia.assistant.engine.RoutineSyllabusStore(context)
+        val exported = vaultStore.exportAllAsJson()
+        val root = org.json.JSONObject(exported)
+        assertTrue(root.has("tasks"))
+        assertTrue(root.has("notes"))
+        assertTrue(root.has("routine"))
+        assertTrue(root.has("syllabus"))
+        vaultStore.wipeAllLocalData()
+    }
 }

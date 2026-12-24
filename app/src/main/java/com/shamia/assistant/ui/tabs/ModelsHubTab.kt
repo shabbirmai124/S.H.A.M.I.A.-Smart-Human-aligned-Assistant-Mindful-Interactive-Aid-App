@@ -609,14 +609,22 @@ fun ModelsHubTab(
                         }
 
                         state.modelDownloadProgress[spec.id]?.let { (pct, statusText) ->
-                            LinearProgressIndicator(
-                                progress = { (pct.coerceIn(0, 100)) / 100f },
-                                color = SapphirePulse,
-                                trackColor = SurfaceVariantTone,
-                                modifier = Modifier.fillMaxWidth().height(6.dp)
-                            )
+                            if (pct in 0..100) {
+                                LinearProgressIndicator(
+                                    progress = { pct / 100f },
+                                    color = SapphirePulse,
+                                    trackColor = SurfaceVariantTone,
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = SapphirePulse,
+                                    trackColor = SurfaceVariantTone,
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                            }
                             Text(
-                                text = "$statusText ($pct%)",
+                                text = if (pct in 0..100) "$statusText ($pct%)" else statusText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary
                             )

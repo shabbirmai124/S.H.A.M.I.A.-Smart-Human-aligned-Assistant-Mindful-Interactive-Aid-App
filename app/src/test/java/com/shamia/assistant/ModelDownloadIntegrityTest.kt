@@ -123,4 +123,43 @@ class ModelDownloadIntegrityTest {
         """.trimIndent()
         org.junit.Assert.assertNull(ModelDownloadManager.pickBestBundleFromHfTree(json))
     }
+
+    @Test
+    fun hfRepoAndRedirectAndEndpointValidationBlockUnsafeTargets() {
+        // Hugging Face repo format
+        assertTrue(ModelDownloadManager.isValidHfRepo("litert-community/Qwen2.5-1.5B-Instruct"))
+        assertFalse(ModelDownloadManager.isValidHfRepo("../evil/repo"))
+        assertFalse(ModelDownloadManager.isValidHfRepo("owner/repo?foo=bar"))
+        assertFalse(ModelDownloadManager.isValidHfRepo("owner/repo/extra"))
+        assertFalse(ModelDownloadManager.isValidHfRepo("only-one-segment"))
+
+        // CDN redirects: HTTPS public only
+        assertTrue(ModelDownloadManager.isSafeCdnRedirectUrl("https://cdn-lfs.huggingface.co/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("http://cdn-lfs.huggingface.co/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://169.254.169.254/latest/meta-data/"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://127.0.0.1/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://10.0.0.5/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://192.168.1.10/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://172.16.0.5/model.task"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("file:///etc/passwd"))
+        assertFalse(ModelDownloadManager.isSafeCdnRedirectUrl("https://user:pass@cdn.example.com/model.task"))
+
+        // Endpoint URLs: HTTPS public or HTTP loopback only
+        assertTrue(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("http://127.0.0.1:11434"))
+        assertTrue(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("http://localhost:11434"))
+        assertTrue(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("http://10.0.2.2:11434"))
+        assertTrue(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("https://llm.example.com/v1"))
+        assertFalse(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("http://llm.example.com/v1"))
+        assertFalse(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(com.shamia.assistant.engine.OpenSourceAiRepository.isSafeEndpointUrl("javascript:alert(1)"))
+
+        // Coaching tip delimiter sanitization
+        val tipSuffix = com.shamia.assistant.engine.OpenSourceAiRepository.formatCoachingTipSuffix(
+            "Say [this] | cleanly",
+            "Keep | short ]"
+        )
+        assertTrue(tipSuffix.contains("Say (this) / cleanly"))
+        assertTrue(tipSuffix.contains("Keep / short )"))
+        assertFalse(tipSuffix.substringAfter("[ENG_TIP:").substringBeforeLast("]").contains("]"))
+    }
 }

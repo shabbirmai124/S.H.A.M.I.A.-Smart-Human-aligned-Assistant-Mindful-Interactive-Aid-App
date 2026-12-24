@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,6 +84,7 @@ fun VaultTab(
                         border = BorderStroke(1.dp, if (selected) SapphirePulse else CardBorder),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("vault_subtab_${tab.name.lowercase()}")
                     ) {
                         Text(
@@ -201,6 +203,7 @@ private fun PermissionsListContent(
                                     border = if (selected) BorderStroke(1.dp, activeBorder) else null,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .testTag("vault_${cap.name.lowercase()}_${policy.name.lowercase()}")
                                 ) {
                                     Text(

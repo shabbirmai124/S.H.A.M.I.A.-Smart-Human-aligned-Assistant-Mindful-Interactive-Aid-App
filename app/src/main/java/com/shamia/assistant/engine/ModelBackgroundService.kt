@@ -344,10 +344,20 @@ object ModelBackgroundHub {
             )
         }
         startOrRefreshService(appCtx, "Loading $modelName into RAM...", -1, force = true)
-        val (ok, detail) = OnDeviceLlmEngine.preloadModel(appCtx, modelId)
-        if (!ok && detail.isNotBlank()) {
+        try {
+            val (ok, detail) = OnDeviceLlmEngine.preloadModel(appCtx, modelId)
+            if (!ok && detail.isNotBlank()) {
+                _state.update { cur ->
+                    cur.copy(downloadErrors = cur.downloadErrors + (modelId to detail))
+                }
+            }
+        } finally {
             _state.update { cur ->
-                cur.copy(downloadErrors = cur.downloadErrors + (modelId to detail))
+                if (cur.loadingInRamModelId == modelId && !OnDeviceLlmEngine.isModelHotInRam(modelId)) {
+                    cur.copy(loadingInRamModelId = null)
+                } else {
+                    cur
+                }
             }
         }
     }

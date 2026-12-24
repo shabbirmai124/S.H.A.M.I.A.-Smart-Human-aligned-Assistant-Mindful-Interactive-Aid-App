@@ -296,10 +296,45 @@ class RoutineSyllabusStore(context: Context) {
         root.put("identity", JSONObject().put("fullName", id.fullName).put("addressAs", id.addressAs))
         root.put("selectedModelId", loadSelectedModelId())
         root.put("useResearch", loadUseResearch())
-        root.put("tasks", JSONArray(prefs.getString("tasks_json", "[]")))
-        root.put("notes", JSONArray(prefs.getString("notes_json", "[]")))
-        root.put("routine", JSONArray(prefs.getString("routine_json", "[]")))
-        root.put("syllabus", JSONArray(prefs.getString("syllabus_json", "[]")))
+        val tasksArr = JSONArray().apply {
+            loadTasks().forEach { t ->
+                put(JSONObject().put("id", t.id).put("title", t.title).put("high", t.isHighPriority).put("completed", t.completed))
+            }
+        }
+        val notesArr = JSONArray().apply {
+            loadNotes().forEach { n ->
+                put(JSONObject().put("id", n.id).put("content", n.content))
+            }
+        }
+        val routineArr = JSONArray().apply {
+            loadRoutine().forEach { r ->
+                put(
+                    JSONObject()
+                        .put("id", r.id)
+                        .put("timeLabel", r.timeLabel)
+                        .put("title", r.title)
+                        .put("category", r.category.name)
+                        .put("completed", r.completed)
+                )
+            }
+        }
+        val syllabusArr = JSONArray().apply {
+            loadSyllabus().forEach { s ->
+                put(
+                    JSONObject()
+                        .put("id", s.id)
+                        .put("courseCode", s.courseCode)
+                        .put("courseTitle", s.courseTitle)
+                        .put("topic", s.topic)
+                        .put("examNote", s.examNote ?: "")
+                        .put("completed", s.completed)
+                )
+            }
+        }
+        root.put("tasks", tasksArr)
+        root.put("notes", notesArr)
+        root.put("routine", routineArr)
+        root.put("syllabus", syllabusArr)
         val permsObj = JSONObject()
         loadPermissions().forEach { (k, v) -> permsObj.put(k.name, v.name) }
         root.put("permissions", permsObj)

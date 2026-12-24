@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -37,13 +38,17 @@ enum class EarconKind {
 class VoiceAssistantEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
+    @Volatile
     private var ttsReady = false
+    @Volatile
     private var ttsInitFailed = false
+    @Volatile
     private var pendingSpeakText: String? = null
     private var speakingChangedCallback: ((Boolean) -> Unit)? = null
     private var speechDoneCallback: (() -> Unit)? = null
     private var ttsInitFailedCallback: ((String) -> Unit)? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private val listeningGeneration = AtomicInteger(0)
     private var currentVoiceGender: com.shamia.assistant.model.VoiceGender =
         com.shamia.assistant.model.VoiceGender.FEMALE
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,6 +58,7 @@ class VoiceAssistantEngine(private val context: Context) {
     private var ambientJob: Job? = null
     private var lastAmbientChords: List<Double> = emptyList()
     private var lastAmbientBpm: Int = 64
+    @Volatile
     private var ambientPausedForTts = false
     @Volatile
     private var ambientVolume: Float = 0.25f
@@ -201,11 +207,13 @@ class VoiceAssistantEngine(private val context: Context) {
                         .build()
                 }.getOrNull() ?: continue
                 try {
-                    runCatching {
-                        track.write(buf, 0, buf.size)
-                        track.play()
+                    if (track.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching {
+                            track.write(buf, 0, buf.size)
+                            track.play()
+                        }
+                        delay(durationMs.toLong() + 15L)
                     }
-                    delay(durationMs.toLong() + 15L)
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }
@@ -275,8 +283,14 @@ class VoiceAssistantEngine(private val context: Context) {
             stopAmbientTone()
         }
         requestTransientAudioFocus()
-        runCatching {
+        val status = runCatching {
             tts?.speak(clean.take(900), TextToSpeech.QUEUE_FLUSH, null, "shamia_${System.currentTimeMillis()}")
+                ?: TextToSpeech.ERROR
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (status == TextToSpeech.ERROR) {
+            abandonTransientAudioFocus()
+            resumeAmbientAfterTtsIfNeeded()
+            mainHandler.post { speakingChangedCallback?.invoke(false) }
         }
     }
 
@@ -294,7 +308,9 @@ class VoiceAssistantEngine(private val context: Context) {
         onError: (String) -> Unit,
         onFallbackToSystemVoiceDialog: (() -> Unit)? = null
     ) {
+        val generation = listeningGeneration.incrementAndGet()
         mainHandler.post {
+            if (listeningGeneration.get() != generation) return@post
             runCatching {
                 if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                     if (onFallbackToSystemVoiceDialog != null) {
@@ -315,18 +331,21 @@ class VoiceAssistantEngine(private val context: Context) {
                         override fun onEvent(eventType: Int, params: Bundle?) {}
 
                         override fun onPartialResults(partialResults: Bundle?) {
+                            if (listeningGeneration.get() != generation) return
                             val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val partial = list?.firstOrNull().orEmpty()
                             if (partial.isNotBlank()) onPartial(partial)
                         }
 
                         override fun onResults(results: Bundle?) {
+                            if (listeningGeneration.get() != generation) return
                             val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val best = list?.firstOrNull().orEmpty().trim()
                             if (best.isNotEmpty()) onFinal(best) else onError("No speech detected—tap the mic to try again.")
                         }
 
                         override fun onError(error: Int) {
+                            if (listeningGeneration.get() != generation) return
                             // If inline SpeechRecognizer service fails on device/emulator, automatically launch Android's System Voice Dialog
                             val shouldFallback = error == SpeechRecognizer.ERROR_CLIENT ||
                                 error == SpeechRecognizer.ERROR_SERVER ||
@@ -361,6 +380,7 @@ class VoiceAssistantEngine(private val context: Context) {
                 }
                 speechRecognizer?.startListening(intent)
             }.onFailure {
+                if (listeningGeneration.get() != generation) return@onFailure
                 if (onFallbackToSystemVoiceDialog != null) {
                     onFallbackToSystemVoiceDialog()
                 } else {
@@ -371,6 +391,7 @@ class VoiceAssistantEngine(private val context: Context) {
     }
 
     fun stopListening() {
+        listeningGeneration.incrementAndGet()
         mainHandler.post {
             runCatching { speechRecognizer?.stopListening() }
             runCatching { speechRecognizer?.cancel() }
@@ -418,6 +439,7 @@ class VoiceAssistantEngine(private val context: Context) {
             }.getOrNull() ?: return@launch
 
             try {
+                if (track.state != AudioTrack.STATE_INITIALIZED) return@launch
                 runCatching { track.play() }
                 var sampleOffset = 0L
                 var step = 0
@@ -438,7 +460,6 @@ class VoiceAssistantEngine(private val context: Context) {
                     step += 1
                     runCatching { track.write(buffer, 0, buffer.size) }
                     if (!isActive) break
-                    delay((beatMs / 4L).coerceAtLeast(25L))
                 }
             } finally {
                 runCatching { track.stop() }
@@ -483,11 +504,13 @@ class VoiceAssistantEngine(private val context: Context) {
                         .build()
                 }.getOrNull() ?: continue
                 try {
-                    runCatching {
-                        track.write(buf, 0, buf.size)
-                        track.play()
+                    if (track.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching {
+                            track.write(buf, 0, buf.size)
+                            track.play()
+                        }
+                        delay(320)
                     }
-                    delay(320)
                 } finally {
                     runCatching { track.stop() }
                     runCatching { track.release() }
@@ -497,6 +520,7 @@ class VoiceAssistantEngine(private val context: Context) {
     }
 
     fun release() {
+        listeningGeneration.incrementAndGet()
         ambientPausedForTts = false
         stopAmbientTone()
         abandonTransientAudioFocus()

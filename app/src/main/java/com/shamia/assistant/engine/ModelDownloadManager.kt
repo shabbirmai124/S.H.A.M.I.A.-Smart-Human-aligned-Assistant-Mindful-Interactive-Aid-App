@@ -37,7 +37,50 @@ object ModelDownloadManager {
     private const val IO_BUFFER_BYTES = 256 * 1024 // 256 KB socket buffer
     private const val IMPORT_BUFFER_BYTES = 512 * 1024 // 512 KB local copy buffer
     private const val MIN_REAL_MODEL_BYTES = 10L * 1024L * 1024L
+    private const val MAX_VOICE_CONFIG_BYTES = 512 * 1024
+    private val HF_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
     const val STORAGE_SAFETY_MARGIN_BYTES = 500L * 1024L * 1024L // 500 MB free headroom required before download
+
+    internal fun isValidHfRepo(repo: String): Boolean {
+        val trimmed = repo.trim()
+        if (!HF_REPO_REGEX.matches(trimmed)) return false
+        return trimmed.split("/").none { seg -> seg == "." || seg == ".." }
+    }
+
+    internal fun isSafeCdnRedirectUrl(urlStr: String): Boolean {
+        return runCatching {
+            val parsed = URL(urlStr)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) return@runCatching false
+            if (!parsed.userInfo.isNullOrEmpty()) return@runCatching false
+            val host = parsed.host.trim().lowercase()
+            if (host.isEmpty() || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "0.0.0.0") {
+                return@runCatching false
+            }
+            if (host == "169.254.169.254" || host.startsWith("169.254.") || host.startsWith("10.") || host.startsWith("192.168.")) {
+                return@runCatching false
+            }
+            val octets = host.split(".").mapNotNull { it.toIntOrNull() }
+            if (octets.size == 4 && octets[0] == 172 && octets[1] in 16..31) {
+                return@runCatching false
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun readTextBounded(stream: java.io.InputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        stream.use { input ->
+            while (total < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                total += read
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     fun hasSufficientDiskSpace(availableBytes: Long, expectedModelBytes: Long): Boolean {
         val needed = expectedModelBytes.coerceAtLeast(0L) + STORAGE_SAFETY_MARGIN_BYTES
@@ -251,6 +294,9 @@ object ModelDownloadManager {
         connectTimeoutMs: Int,
         readTimeoutMs: Int
     ): HttpURLConnection {
+        if (!isSafeCdnRedirectUrl(initialUrl)) {
+            throw SecurityException("Blocked unsafe download URL.")
+        }
         var currentUrl = initialUrl
         var redirects = 0
         while (true) {
@@ -272,11 +318,15 @@ object ModelDownloadManager {
                 val loc = conn.getHeaderField("Location")
                 if (loc.isNullOrBlank()) return conn
                 conn.disconnect()
-                currentUrl = if (loc.startsWith("http://", true) || loc.startsWith("https://", true)) {
+                val nextUrl = if (loc.startsWith("http://", true) || loc.startsWith("https://", true)) {
                     loc
                 } else {
                     URL(URL(currentUrl), loc).toString()
                 }
+                if (!isSafeCdnRedirectUrl(nextUrl)) {
+                    throw SecurityException("Blocked unsafe CDN redirect target.")
+                }
+                currentUrl = nextUrl
                 redirects++
             } else {
                 return conn
@@ -344,6 +394,9 @@ object ModelDownloadManager {
      * smallest official quantized `.task`/`.bin` bundle inside the exact model's repository.
      */
     private fun discoverTaskBundleFile(repo: String): DiscoveryResult {
+        if (!isValidHfRepo(repo)) {
+            return DiscoveryResult.Failed("Invalid Hugging Face repository identifier rejected.")
+        }
         val cached = discoveryCache[repo]
         if (cached != null && System.currentTimeMillis() - cached.fetchedAtMs < 3_600_000L) {
             return DiscoveryResult.Found(cached.bundle)
@@ -437,7 +490,7 @@ object ModelDownloadManager {
         val tag = spec.ollamaTag
 
         // 1. Fast probe (< 400ms) for local Termux/LAN Ollama; if running, pull directly into Ollama
-        if (!tag.isNullOrBlank() && base.isNotBlank()) {
+        if (!tag.isNullOrBlank() && base.isNotBlank() && OpenSourceAiRepository.isSafeEndpointUrl(base)) {
             val ollamaAlive = isLocalOllamaReachableFast(base)
             if (ollamaAlive) {
                 onProgress(3, "Pulling $tag (${spec.sizeLabel}) via local Ollama...")
@@ -1318,18 +1371,21 @@ object ModelDownloadManager {
         voice: com.shamia.assistant.model.OfflineVoiceModelSpec,
         onProgress: (pct: Int, status: String) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!isValidHfRepo(voice.hfRepo)) return@withContext false
         val dir = resolveSafeVoiceDir(context.filesDir, voice.id)?.apply { mkdirs() }
             ?: return@withContext false
         onProgress(20, "Fetching ${voice.name} manifest...")
         val cachedConfig = runCatching {
             val url = URL("https://huggingface.co/${voice.hfRepo}/raw/main/config.json")
             val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 4500
                 readTimeout = 6000
             }
             try {
                 if (conn.responseCode == 200) {
-                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    val text = readTextBounded(conn.inputStream, MAX_VOICE_CONFIG_BYTES)
+                    if (text.isBlank()) return@runCatching false
                     File(dir, "config.json").writeText(text)
                     true
                 } else {

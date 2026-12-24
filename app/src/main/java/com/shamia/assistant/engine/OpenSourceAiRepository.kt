@@ -44,7 +44,48 @@ object OpenSourceAiRepository {
     @Volatile
     private var lastOllamaProbeMs: Long = 0L
     @Volatile
+    private var cachedOllamaEndpoint: String = ""
+    @Volatile
     private var cachedOllamaTags: List<String> = emptyList()
+
+    private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2", "::1", "[::1]")
+
+    /**
+     * Allows HTTPS for any non-empty public host (rejecting embedded userinfo or link-local metadata),
+     * and restricts plaintext HTTP strictly to local loopback addresses for on-device Ollama.
+     */
+    internal fun isSafeEndpointUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.code < 0x20 }) return false
+        return runCatching {
+            val parsed = URL(trimmed)
+            val scheme = parsed.protocol.lowercase()
+            if (!parsed.userInfo.isNullOrEmpty()) return@runCatching false
+            val host = parsed.host.trim().lowercase()
+            if (host.isEmpty() || host == "169.254.169.254" || host.startsWith("169.254.")) return@runCatching false
+            when (scheme) {
+                "https" -> true
+                "http" -> host in LOOPBACK_HOSTS
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    internal fun formatCoachingTipSuffix(naturalPhrase: String?, tip: String?): String {
+        val safePhrase = naturalPhrase.orEmpty()
+            .replace("|", "/")
+            .replace("[", "(")
+            .replace("]", ")")
+            .replace("\n", " ")
+            .trim()
+        val safeTip = tip.orEmpty()
+            .replace("|", "/")
+            .replace("[", "(")
+            .replace("]", ")")
+            .replace("\n", " ")
+            .trim()
+        return if (safePhrase.isEmpty() && safeTip.isEmpty()) "" else "\n[ENG_TIP: $safePhrase | $safeTip]"
+    }
 
     val CATALOG: List<OpenSourceModelSpec> get() = ModelCatalog.CATALOG
     val VOICE_MODELS: List<OfflineVoiceModelSpec> get() = ModelCatalog.VOICE_MODELS
@@ -58,10 +99,11 @@ object OpenSourceAiRepository {
 
     suspend fun testLocalEndpoint(endpoint: String): List<String> = withContext(Dispatchers.IO) {
         val base = endpoint.trimEnd('/')
-        if (base.isBlank()) return@withContext emptyList()
+        if (base.isBlank() || !isSafeEndpointUrl(base)) return@withContext emptyList()
         val tags = runCatching {
             val url = URL("$base/api/tags")
             val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = 900
                 readTimeout = 1500
                 setRequestProperty("Cache-Control", "no-cache")
@@ -78,15 +120,17 @@ object OpenSourceAiRepository {
                 conn.disconnect()
             }
         }.getOrDefault(emptyList())
+        cachedOllamaEndpoint = base
         cachedOllamaTags = tags
         lastOllamaProbeMs = System.currentTimeMillis()
         tags
     }
 
     private suspend fun getInstalledOllamaTagsFast(endpoint: String): List<String> {
+        val base = endpoint.trimEnd('/')
         val now = System.currentTimeMillis()
-        if (now - lastOllamaProbeMs < 15_000L) return cachedOllamaTags
-        return testLocalEndpoint(endpoint)
+        if (cachedOllamaEndpoint == base && now - lastOllamaProbeMs < 15_000L) return cachedOllamaTags
+        return testLocalEndpoint(base)
     }
 
     private data class VerifiedOllamaOutput(
@@ -109,7 +153,7 @@ object OpenSourceAiRepository {
         webContext: String
     ): VerifiedOllamaOutput? = withContext(Dispatchers.IO) {
         val base = endpoint.trimEnd('/')
-        if (base.isBlank() || requestedTag.isBlank()) return@withContext null
+        if (base.isBlank() || requestedTag.isBlank() || !isSafeEndpointUrl(base)) return@withContext null
 
         val installedTags = getInstalledOllamaTagsFast(base)
         val exactInstalledTag = installedTags.firstOrNull { installed ->
@@ -138,6 +182,7 @@ object OpenSourceAiRepository {
             val conn = (URL("$base/api/chat").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
+                instanceFollowRedirects = false
                 connectTimeout = 1500
                 readTimeout = 30000
                 setRequestProperty("Content-Type", "application/json")
@@ -288,7 +333,7 @@ object OpenSourceAiRepository {
                 history = sameModelHistory
             )
             val tipSuffix = localReply.coachingTip?.let {
-                "\n[ENG_TIP: ${it.naturalPhrase.orEmpty()} | ${it.tip.orEmpty()}]"
+                formatCoachingTipSuffix(it.naturalPhrase, it.tip)
             }.orEmpty()
             val cleanText = CloudModelResolver.sanitizeReplyForActiveModel(
                 rawText = "${localReply.text}$tipSuffix",
@@ -466,7 +511,7 @@ object OpenSourceAiRepository {
             history = sameModelHistory
         )
         val tipSuffix = directReply.coachingTip?.let {
-            "\n[ENG_TIP: ${it.naturalPhrase.orEmpty()} | ${it.tip.orEmpty()}]"
+            formatCoachingTipSuffix(it.naturalPhrase, it.tip)
         }.orEmpty()
         val cleanDirect = CloudModelResolver.sanitizeReplyForActiveModel(
             rawText = "${directReply.text}$tipSuffix",
@@ -513,7 +558,7 @@ object OpenSourceAiRepository {
         webContext: String
     ): VerifiedOllamaOutput? = withContext(Dispatchers.IO) {
         val base = serverBaseUrl.trimEnd('/')
-        if (base.isBlank()) return@withContext null
+        if (base.isBlank() || !isSafeEndpointUrl(base)) return@withContext null
         val endpoint = if (base.endsWith("/v1/chat/completions")) base
         else if (base.endsWith("/v1")) "$base/chat/completions"
         else "$base/v1/chat/completions"
@@ -541,6 +586,7 @@ object OpenSourceAiRepository {
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
+                instanceFollowRedirects = false
                 connectTimeout = 2500
                 readTimeout = 30000
                 setRequestProperty("Content-Type", "application/json")
@@ -595,9 +641,10 @@ object OpenSourceAiRepository {
         isOnline: Boolean = true
     ): ModelDispatchResult = coroutineScope {
         val searchDeferred = async { if (useResearch && isOnline) searchGoogleAndOpenWeb(prompt) else "" to emptyList() }
-        val (_, links) = searchDeferred.await()
+        val precomputed = searchDeferred.await()
+        val (_, links) = precomputed
 
-        val selectedSpecs = ensembleModelIds.mapNotNull { id -> allModels.find { it.id == id } }.take(3)
+        val selectedSpecs = ensembleModelIds.distinct().mapNotNull { id -> allModels.find { it.id == id } }.take(3)
         val answers = selectedSpecs.map { spec ->
             async {
                 val res = dispatchStrictModelRequest(
@@ -613,8 +660,9 @@ object OpenSourceAiRepository {
                     sameModelHistory = emptyList(),
                     ollamaEndpoint = ollamaEndpoint,
                     serverBaseUrl = serverBaseUrl,
-                    useResearch = false,
-                    isOnline = isOnline
+                    useResearch = useResearch && isOnline,
+                    isOnline = isOnline,
+                    precomputedWebSearch = precomputed
                 )
                 Triple(spec.name.substringBefore(" (").trim(), res.replyText, res.executionMeta.verifiedExactModel)
             }

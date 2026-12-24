@@ -167,7 +167,7 @@ class ShamiaViewModel(
                     if (_ui.value.handsFreeVoiceMode && !_ui.value.isGenerating && _ui.value.coreState != CoreVisualState.LISTENING) {
                         viewModelScope.launch {
                             delay(350L)
-                            if (_ui.value.handsFreeVoiceMode && !_ui.value.isGenerating) {
+                            if (_ui.value.handsFreeVoiceMode && !_ui.value.isGenerating && _ui.value.coreState != CoreVisualState.LISTENING) {
                                 startVoiceCaptureInternal(lastFallbackVoiceDialog)
                             }
                         }
@@ -275,7 +275,7 @@ class ShamiaViewModel(
                 coreState = CoreVisualState.IDLE,
                 handsFreeVoiceMode = false,
                 liveTranscript = "",
-                statusBanner = "Mic denied — using system voice input."
+                statusBanner = "Microphone permission denied. You can still type or enable it in Settings."
             )
         }
     }
@@ -1006,8 +1006,21 @@ class ShamiaViewModel(
             .removePrefix("http://huggingface.co/")
             .trim('/')
         if (cleanName.isEmpty() || rawRepo.isEmpty()) return
+        val isHfRepo = rawRepo.contains("/")
+        if (isHfRepo && !ModelDownloadManager.isValidHfRepo(rawRepo)) {
+            _ui.update {
+                it.copy(statusBanner = "Invalid Hugging Face repo. Use owner/model-name format (letters, numbers, ., _, -).")
+            }
+            return
+        }
+        val tag = if (!isHfRepo) rawRepo else rawRepo.substringAfterLast("/")
+        if (!Regex("^[A-Za-z0-9._:-]+$").matches(tag)) {
+            _ui.update {
+                it.copy(statusBanner = "Invalid model tag. Use only letters, numbers, ., _, :, or -.")
+            }
+            return
+        }
         val clampedRam = minRamGb.coerceIn(1, 32)
-        val tag = if (!rawRepo.contains("/")) rawRepo else rawRepo.substringAfterLast("/")
         val spec = OpenSourceModelSpec(
             id = nextId("custom"),
             name = cleanName,
@@ -1016,10 +1029,10 @@ class ShamiaViewModel(
             sizeLabel = "${clampedRam}.0 GB Est.",
             minRamGb = clampedRam,
             chipsetNote = "Custom HF / Ollama",
-            hfRepo = if (rawRepo.contains("/")) rawRepo else null,
+            hfRepo = if (isHfRepo) rawRepo else null,
             ollamaTag = tag,
             cloudModelId = tag,
-            hfInferenceModelId = if (rawRepo.contains("/")) rawRepo else null,
+            hfInferenceModelId = if (isHfRepo) rawRepo else null,
             summary = "Added from $rawRepo. Download weights or import a .task/.bin file to run offline.",
             isCustom = true
         )
@@ -1041,7 +1054,20 @@ class ShamiaViewModel(
     }
 
     fun updateEndpointsAndTest(ollamaUrl: String, serverUrl: String) {
-        val cleanO = ollamaUrl.trim(); val cleanS = serverUrl.trim()
+        val cleanO = ollamaUrl.trim()
+        val cleanS = serverUrl.trim()
+        if (cleanO.isNotEmpty() && !OpenSourceAiRepository.isSafeEndpointUrl(cleanO)) {
+            _ui.update {
+                it.copy(ollamaTestStatus = "Blocked unsafe Ollama URL. Use https:// for remote hosts or http://127.0.0.1 / localhost.")
+            }
+            return
+        }
+        if (cleanS.isNotEmpty() && !OpenSourceAiRepository.isSafeEndpointUrl(cleanS)) {
+            _ui.update {
+                it.copy(ollamaTestStatus = "Blocked unsafe server URL. Use https:// for remote hosts or http://127.0.0.1 / localhost.")
+            }
+            return
+        }
         store.saveOllamaEndpoint(cleanO); store.saveServerBaseUrl(cleanS)
         _ui.update { it.copy(ollamaEndpoint = cleanO, serverBaseUrl = cleanS, ollamaTestStatus = "Testing $cleanO...") }
         viewModelScope.launch {

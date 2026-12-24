@@ -188,7 +188,7 @@ object WebSearchClient {
                         val relevant = queryTokens.isEmpty() ||
                             queryTokens.any { tok -> titleLower.contains(tok) } ||
                             (queryTokens.size >= 2 && queryTokens.count { tok -> extractLower.contains(tok) } >= 2)
-                        if (title.isNotEmpty() && extract.length >= MIN_BODY_LENGTH && relevant) {
+                        if (pageId > 0L && title.isNotEmpty() && extract.length >= MIN_BODY_LENGTH && relevant) {
                             out.add(
                                 WebSearchEntry(
                                     title = title,
@@ -263,7 +263,8 @@ object WebSearchClient {
                             ?.replace(Regex("<!\\[CDATA\\[(.*?)\\]\\]>"), "$1").orEmpty()
                         val cleanTitle = decodeHtmlEntities(rawTitle).replace(Regex("\\s+-\\s+[^-]+$"), "").trim()
                         val cleanDesc = decodeHtmlEntities(rawDesc).ifBlank { cleanTitle }
-                        val link = Regex("<link>([\\s\\S]*?)</link>").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                        val rawLink = Regex("<link>([\\s\\S]*?)</link>").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                        val link = decodeHtmlEntities(rawLink).trim()
                         val hasSafeScheme = link.startsWith("http://", true) || link.startsWith("https://", true)
                         val lowerTitle = cleanTitle.lowercase(Locale.US)
                         val relevant = queryTokens.isEmpty() || queryTokens.all { lowerTitle.contains(it) } ||

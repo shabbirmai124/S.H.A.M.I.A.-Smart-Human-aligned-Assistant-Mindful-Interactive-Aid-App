@@ -96,12 +96,14 @@ object DeviceExecutor {
 
             DeviceActionType.OPEN_APP -> {
                 val url = action.targetValue
-                if (url.startsWith("https://")) {
+                if (url.startsWith("https://", ignoreCase = true)) {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    runCatching { context.startActivity(intent) }
-                    "Launched ${action.title.removePrefix("Open ").trim()}."
+                    val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                    val appName = action.title.removePrefix("Open ").trim()
+                    if (launched) "Launched $appName."
+                    else "Could not open $appName — no matching app or browser is installed."
                 } else {
                     "Unsupported launch scheme blocked."
                 }
@@ -115,8 +117,9 @@ object DeviceExecutor {
                 } else {
                     Intent(Settings.ACTION_WIFI_SETTINGS)
                 }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                runCatching { context.startActivity(panelIntent) }
-                "Wi-Fi ${if (next) "enabled" else "disabled"} in HUD and Android Wi-Fi panel opened."
+                val opened = runCatching { context.startActivity(panelIntent); true }.getOrDefault(false)
+                if (opened) "Wi-Fi ${if (next) "enabled" else "disabled"} in HUD and Android Wi-Fi panel opened."
+                else "Wi-Fi ${if (next) "enabled" else "disabled"} in HUD (Wi-Fi settings panel unavailable on this device)."
             }
 
             DeviceActionType.TOGGLE_BLUETOOTH -> {
@@ -125,8 +128,9 @@ object DeviceExecutor {
                 val btIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                runCatching { context.startActivity(btIntent) }
-                "Bluetooth ${if (next) "enabled" else "disabled"} in HUD and Bluetooth settings opened."
+                val opened = runCatching { context.startActivity(btIntent); true }.getOrDefault(false)
+                if (opened) "Bluetooth ${if (next) "enabled" else "disabled"} in HUD and Bluetooth settings opened."
+                else "Bluetooth ${if (next) "enabled" else "disabled"} in HUD (Bluetooth settings unavailable on this device)."
             }
 
             DeviceActionType.TOGGLE_DND -> {
@@ -136,8 +140,12 @@ object DeviceExecutor {
                     val settingsIntent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    runCatching { context.startActivity(settingsIntent) }
-                    "Grant 'Do Not Disturb' access to S.H.A.M.I.A. in the Settings screen that just opened, then tap DND again."
+                    val opened = runCatching { context.startActivity(settingsIntent); true }.getOrDefault(false)
+                    if (opened) {
+                        "Grant 'Do Not Disturb' access to S.H.A.M.I.A. in the Settings screen that just opened, then tap DND again."
+                    } else {
+                        "Do Not Disturb access is required, and Settings could not be opened on this device."
+                    }
                 } else {
                     val applied = runCatching {
                         nm.setInterruptionFilter(

@@ -122,12 +122,16 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(
     fun searchMemories(keyword: String, limit: Int = 50): List<MemoryEntry> {
         val query = keyword.trim()
         if (query.isEmpty()) return listMemories(limit)
-        val likeArg = "%$query%"
+        val escaped = query
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        val likeArg = "%$escaped%"
         val out = mutableListOf<MemoryEntry>()
         readableDatabase.query(
             TABLE_MEMORIES,
             arrayOf(COL_ID, COL_CATEGORY, COL_CONTENT, COL_CREATED, COL_UPDATED),
-            "$COL_CONTENT LIKE ? OR $COL_CATEGORY LIKE ?",
+            "$COL_CONTENT LIKE ? ESCAPE '\\' OR $COL_CATEGORY LIKE ? ESCAPE '\\'",
             arrayOf(likeArg, likeArg),
             null,
             null,

@@ -136,17 +136,19 @@ internal object ShamiaStateDelegates {
             spec = spec,
             sourceUri = sourceUri,
             onFinished = { ok, detailMessage ->
+                var persistedIds: Set<String>? = null
                 ui.update { cur ->
                     val nextIds = if (ok) cur.installedModelIds + modelId else cur.installedModelIds
-                    if (ok) {
-                        store.saveInstalledModelIds(nextIds)
-                        store.saveSelectedModelId(spec.id)
-                    }
+                    if (ok) persistedIds = nextIds
                     cur.copy(
                         installedModelIds = nextIds,
                         selectedModelId = if (ok) spec.id else cur.selectedModelId,
                         statusBanner = detailMessage
                     )
+                }
+                persistedIds?.let { ids ->
+                    store.saveInstalledModelIds(ids)
+                    store.saveSelectedModelId(spec.id)
                 }
             }
         )
@@ -177,9 +179,10 @@ internal object ShamiaStateDelegates {
             val ok = ModelDownloadManager.installVoiceModelOffline(app, voice) { pct, statusText ->
                 ui.update { cur -> cur.copy(voiceDownloadProgress = cur.voiceDownloadProgress + (voiceId to (pct to statusText))) }
             }
+            var persistedVoiceIds: Set<String>? = null
             ui.update { cur ->
                 val nextIds = if (ok) cur.installedVoiceIds + voiceId else cur.installedVoiceIds
-                if (ok) store.saveInstalledVoiceIds(nextIds)
+                if (ok) persistedVoiceIds = nextIds
                 cur.copy(
                     installedVoiceIds = nextIds,
                     voiceDownloadProgress = cur.voiceDownloadProgress - voiceId,
@@ -190,6 +193,7 @@ internal object ShamiaStateDelegates {
                     }
                 )
             }
+            persistedVoiceIds?.let { store.saveInstalledVoiceIds(it) }
         }
     }
 

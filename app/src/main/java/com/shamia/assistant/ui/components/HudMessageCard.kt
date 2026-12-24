@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shamia.assistant.engine.IntentEngine
 import com.shamia.assistant.model.ActionStatus
 import com.shamia.assistant.model.BatteryImpactTier
 import com.shamia.assistant.model.DeviceActionType
@@ -330,9 +331,11 @@ fun HudMessageCard(
                             val badgeNum = if (link.citationIndex > 0) link.citationIndex else (idx + 1)
                             AssistChip(
                                 onClick = {
-                                    if (link.uri.startsWith("https://") || link.uri.startsWith("http://")) {
+                                    val parsed = runCatching { Uri.parse(link.uri.trim()) }.getOrNull()
+                                    val scheme = parsed?.scheme?.lowercase(Locale.US)
+                                    if (parsed != null && (scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()) {
                                         runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.uri)))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
                                         }
                                     }
                                 },
@@ -453,23 +456,29 @@ fun HudMessageCard(
                                     )
                                     if (action.status == ActionStatus.APPROVED) {
                                         if (action.type == DeviceActionType.DIAL_CONTACT && action.targetValue.isNotBlank()) {
-                                            TextButton(onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:${action.targetValue}"))
-                                                    )
+                                            val validDigits = IntentEngine.validatePhoneNumber(action.targetValue)
+                                            if (validDigits != null) {
+                                                TextButton(onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$validDigits"))
+                                                        )
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Filled.Call, contentDescription = "Open dialer", modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Open Dialer")
                                                 }
-                                            }) {
-                                                Icon(Icons.Filled.Call, contentDescription = "Open dialer", modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Open Dialer")
                                             }
-                                        } else if (action.type == DeviceActionType.OPEN_APP && action.targetValue.startsWith("https://")) {
+                                        } else if (action.type == DeviceActionType.OPEN_APP && action.targetValue.startsWith("https://", ignoreCase = true)) {
                                             TextButton(onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(action.targetValue))
-                                                    )
+                                                val parsed = runCatching { Uri.parse(action.targetValue.trim()) }.getOrNull()
+                                                if (parsed != null && parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()) {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, parsed)
+                                                        )
+                                                    }
                                                 }
                                             }) {
                                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Launch app", modifier = Modifier.size(16.dp))

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -83,10 +84,12 @@ class MainActivity : ComponentActivity() {
                     window.attributes = lp
                 } else {
                     val pct = uiState.windowBrightnessPct
-                    if (pct != null) {
-                        lp.screenBrightness = (pct / 100f).coerceIn(0.10f, 1.0f)
-                        window.attributes = lp
+                    lp.screenBrightness = if (pct != null) {
+                        (pct / 100f).coerceIn(0.10f, 1.0f)
+                    } else {
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                     }
+                    window.attributes = lp
                 }
             }
 
@@ -130,7 +133,6 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     vm.onMicPermissionDenied()
-                    launchFallbackVoiceDialog()
                 }
             }
 
