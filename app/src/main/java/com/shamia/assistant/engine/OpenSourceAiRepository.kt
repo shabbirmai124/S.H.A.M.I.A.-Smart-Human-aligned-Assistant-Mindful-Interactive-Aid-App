@@ -225,7 +225,8 @@ object OpenSourceAiRepository {
         isOnline: Boolean = true,
         isInstalledLocally: Boolean = false,
         onPhaseChanged: ((String) -> Unit)? = null,
-        onStreamToken: ((String) -> Unit)? = null
+        onStreamToken: ((String) -> Unit)? = null,
+        precomputedWebSearch: Pair<String, List<GroundingLink>>? = null
     ): ModelDispatchResult {
         val addr = identity.addressAs.trim()
         val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
@@ -269,7 +270,7 @@ object OpenSourceAiRepository {
         }
 
         val (webSummary, links) = if (useResearch && isOnline) {
-            searchGoogleAndOpenWeb(prompt)
+            precomputedWebSearch ?: searchGoogleAndOpenWeb(prompt)
         } else {
             "" to emptyList()
         }

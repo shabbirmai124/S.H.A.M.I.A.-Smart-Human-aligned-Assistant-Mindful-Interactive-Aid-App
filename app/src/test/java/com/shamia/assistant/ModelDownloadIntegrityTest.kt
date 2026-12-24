@@ -47,6 +47,18 @@ class ModelDownloadIntegrityTest {
                 writeText("<!DOCTYPE html><html><body>404 Not Found</body></html>")
             }
             assertFalse(ModelDownloadManager.hasValidBundleHeader(htmlFile))
+            assertTrue(ModelDownloadManager.isTextOrErrorPayload(htmlFile))
+
+            val jsonErrFile = File(dir, "err.json").apply {
+                writeText("{\"error\":\"Repository gated\"}")
+            }
+            assertTrue(ModelDownloadManager.isTextOrErrorPayload(jsonErrFile))
+
+            val binaryBraceFile = File(dir, "bin_brace.bin").apply {
+                writeBytes(byteArrayOf('{'.code.toByte(), 0x00, 0x00, 0x00, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte()) + ByteArray(64))
+            }
+            assertFalse(ModelDownloadManager.isTextOrErrorPayload(binaryBraceFile))
+            assertTrue(ModelDownloadManager.hasValidBundleHeader(binaryBraceFile))
 
             val tinyFile = File(dir, "tiny.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
             assertFalse(ModelDownloadManager.hasValidBundleHeader(tinyFile))

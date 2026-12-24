@@ -548,22 +548,17 @@ object ModelDownloadManager {
                     if (dlResult.first) {
                         onProgress(98, "Verifying SHA-256 & size for ${spec.name}...")
                         val authoritativeSha = spec.expectedSha256?.takeIf { it.isNotBlank() } ?: bundle.sha256
-                        val authoritativeBytes = if (finalFile.length() > 0L) finalFile.length() else bundle.sizeBytes
-                        val integrityOk = verifyFileIntegrity(
-                            file = finalFile,
-                            expectedBytes = spec.expectedBytes.takeIf { it > 0L } ?: bundle.sizeBytes,
-                            expectedSha256 = authoritativeSha
-                        )
-                        if (!integrityOk) {
-                            // Also allow CDN-reported exact size if repo updated & no pinned spec SHA-256 disagrees
-                            val shaOnlyOk = if (!authoritativeSha.isNullOrBlank()) {
-                                verifyFileIntegrity(finalFile, authoritativeBytes, authoritativeSha)
-                            } else false
-                            if (!shaOnlyOk) {
-                                invalidateDiscoveryCache(repo)
-                                runCatching { finalFile.delete() }
-                                return@withContext false to "Integrity check failed (size or SHA-256 mismatch). Tap Download to retry."
-                            }
+                        val expectedSize = spec.expectedBytes.takeIf { it > 0L } ?: bundle.sizeBytes
+                        val actualLength = finalFile.length()
+                        val sha256Full = runCatching { computeSha256(finalFile) }.getOrDefault("")
+                        val sizeMatches = (expectedSize <= 0L || actualLength == expectedSize) ||
+                            (bundle.sizeBytes > 0L && actualLength == bundle.sizeBytes && spec.expectedSha256.isNullOrBlank())
+                        val shaMatches = authoritativeSha.isNullOrBlank() ||
+                            (sha256Full.isNotBlank() && sha256Full.equals(authoritativeSha.trim(), ignoreCase = true))
+                        if (!finalFile.isFile || !sizeMatches || !shaMatches) {
+                            invalidateDiscoveryCache(repo)
+                            runCatching { finalFile.delete() }
+                            return@withContext false to "Integrity check failed (size or SHA-256 mismatch). Tap Download to retry."
                         }
                         if (isTextOrErrorPayload(finalFile) || isAllZeroHeader(finalFile)) {
                             invalidateDiscoveryCache(repo)
@@ -572,7 +567,7 @@ object ModelDownloadManager {
                             return@withContext false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
                         }
                         val shaVerified = !authoritativeSha.isNullOrBlank() &&
-                            verifyFileIntegrity(finalFile, finalFile.length(), authoritativeSha)
+                            sha256Full.equals(authoritativeSha.trim(), ignoreCase = true)
                         if (!hasValidBundleHeader(finalFile) && !shaVerified) {
                             invalidateDiscoveryCache(repo)
                             val hex = readHeaderHexPreview(finalFile)
@@ -580,7 +575,6 @@ object ModelDownloadManager {
                             return@withContext false to "Downloaded file is not a valid MediaPipe/LiteRT bundle (header: $hex)."
                         }
                         cleanupStaleWeightFiles(dir, finalFile)
-                        val sha256Full = runCatching { computeSha256(finalFile) }.getOrDefault("")
                         val fingerprint = sha256Full.take(16).ifBlank { OnDeviceLlmEngine.computeFastFingerprint(finalFile) }
                         val descTmp = File(dir, "model_descriptor.json.tmp")
                         val descFile = File(dir, "model_descriptor.json")
@@ -758,10 +752,10 @@ object ModelDownloadManager {
         }
 
         fun saveCheckpointLocked(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if (!force && now - lastCheckpointSaveMs.get() < 1200L) return
-            lastCheckpointSaveMs.set(now)
             synchronized(checkpointLock) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastCheckpointSaveMs.get() < 1200L) return
+                lastCheckpointSaveMs.set(now)
                 runCatching {
                     val arr = JSONArray()
                     completedSet.toList().sorted().forEach { arr.put(it) }
@@ -1106,7 +1100,8 @@ object ModelDownloadManager {
                 conn.disconnect()
                 return false to "Download failed (HTTP $code)."
             }
-            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: expectedBytes
+            val serverContentLength = conn.contentLengthLong.takeIf { it > 0L }
+            val totalBytes = serverContentLength ?: expectedBytes
             val buffer = ByteArray(IO_BUFFER_BYTES)
             var downloaded = 0L
             val startMs = System.currentTimeMillis()
@@ -1135,9 +1130,10 @@ object ModelDownloadManager {
                 }
             }
             conn.disconnect()
-            if (totalBytes > 0L && partFile.length() != totalBytes) {
+            val actualLen = partFile.length()
+            if (serverContentLength != null && actualLen != serverContentLength) {
                 runCatching { partFile.delete() }
-                return false to "Download truncated (${partFile.length()}/$totalBytes bytes). Tap Download to retry."
+                return false to "Download truncated ($actualLen/$serverContentLength bytes). Tap Download to retry."
             }
             if (isTextOrErrorPayload(partFile) || isAllZeroHeader(partFile)) {
                 val hex = readHeaderHexPreview(partFile)
@@ -1145,7 +1141,11 @@ object ModelDownloadManager {
                 return false to "Downloaded bundle failed integrity check (header: $hex). Tap Download to retry."
             }
             val shaVerified = !expectedSha256.isNullOrBlank() &&
-                verifyFileIntegrity(partFile, partFile.length(), expectedSha256)
+                verifyFileIntegrity(partFile, actualLen, expectedSha256)
+            if (!expectedSha256.isNullOrBlank() && !shaVerified) {
+                runCatching { partFile.delete() }
+                return false to "Downloaded bundle failed SHA-256 integrity check. Tap Download to retry."
+            }
             if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile) && !shaVerified) {
                 val hex = readHeaderHexPreview(partFile)
                 runCatching { partFile.delete() }
@@ -1296,10 +1296,20 @@ object ModelDownloadManager {
         }.getOrDefault(-1L)
     }
 
+    private fun resolveSafeVoiceDir(filesDir: File, voiceId: String): File? {
+        if (!OnDeviceLlmEngine.isValidModelId(voiceId)) return null
+        return runCatching {
+            val voicesRoot = File(filesDir, "voices").canonicalFile
+            val candidate = File(voicesRoot, voiceId).canonicalFile
+            if (candidate.path.startsWith(voicesRoot.path + File.separator)) candidate else null
+        }.getOrNull()
+    }
+
     fun removeOfflineCache(context: Context, modelId: String) {
         OnDeviceLlmEngine.invalidateCache(modelId)
+        val safeDir = OnDeviceLlmEngine.resolveSafeModelDir(context.filesDir, modelId) ?: return
         runCatching {
-            File(context.filesDir, "models/$modelId").deleteRecursively()
+            safeDir.deleteRecursively()
         }
     }
 
@@ -1308,7 +1318,8 @@ object ModelDownloadManager {
         voice: com.shamia.assistant.model.OfflineVoiceModelSpec,
         onProgress: (pct: Int, status: String) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
-        val dir = File(context.filesDir, "voices/${voice.id}").apply { mkdirs() }
+        val dir = resolveSafeVoiceDir(context.filesDir, voice.id)?.apply { mkdirs() }
+            ?: return@withContext false
         onProgress(20, "Fetching ${voice.name} manifest...")
         val cachedConfig = runCatching {
             val url = URL("https://huggingface.co/${voice.hfRepo}/raw/main/config.json")
@@ -1350,6 +1361,13 @@ object ModelDownloadManager {
             val header = ByteArray(32)
             val read = RandomAccessFile(file, "r").use { raf -> raf.read(header) }
             if (read < 4) return@runCatching true
+            // Real binary weights frequently contain NUL bytes or non-printable control bytes;
+            // only classify as an HTML/XML/JSON error page when the header is readable text.
+            val looksLikeText = (0 until read).all { idx ->
+                val b = header[idx].toInt() and 0xFF
+                b == 9 || b == 10 || b == 13 || b in 32..126 || b >= 0xC2
+            }
+            if (!looksLikeText) return@runCatching false
             val ascii = String(header, 0, read, Charsets.UTF_8).trimStart().lowercase()
             ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{") || ascii.startsWith("[")
         }.getOrDefault(false)
@@ -1412,8 +1430,9 @@ object ModelDownloadManager {
     }
 
     fun removeVoiceCache(context: Context, voiceId: String) {
+        val safeDir = resolveSafeVoiceDir(context.filesDir, voiceId) ?: return
         runCatching {
-            File(context.filesDir, "voices/$voiceId").deleteRecursively()
+            safeDir.deleteRecursively()
         }
     }
 }

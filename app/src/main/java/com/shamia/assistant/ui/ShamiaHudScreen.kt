@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -458,7 +459,8 @@ fun ShamiaHudScreen(
                         contentColor = Color.White
                     ),
                     modifier = Modifier
-                        .padding(bottom = 56.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 24.dp)
                         .testTag("turn_off_screen_torch_button")
                 ) {
                     Icon(

@@ -47,7 +47,7 @@ data class BackgroundModelState(
 /**
  * Process-scoped manager that survives Activity backgrounding, screen-off, and app switching.
  * Coordinates with [ModelBackgroundService] (dataSync foreground service + partial wake lock)
- * so 8x Turbo model downloads and local RAM preloading continue uninterrupted when the user
+ * so 3x Turbo model downloads and local RAM preloading continue uninterrupted when the user
  * leaves the app screen.
  */
 object ModelBackgroundHub {
@@ -173,14 +173,16 @@ object ModelBackgroundHub {
                         downloadProgress = cur.downloadProgress - spec.id,
                         partialPercents = nextPartials,
                         downloadErrors = nextErrors,
-                        newlyInstalledModelIds = nextInstalled
+                        newlyInstalledModelIds = nextInstalled,
+                        loadingInRamModelId = if (ok) spec.id else cur.loadingInRamModelId,
+                        activeTaskLabel = if (ok) "Loading ${spec.name} into RAM..." else cur.activeTaskLabel,
+                        activeTaskProgressPct = if (ok) -1 else cur.activeTaskProgressPct
                     )
                 }
                 onFinished?.invoke(ok, detailMessage)
 
                 if (ok) {
-                    // Immediately load weights into RAM inside the same active background service!
-                    runPreloadInternal(appCtx, spec.id, spec.name)
+                    enqueuePreload(appCtx, spec.id, spec.name)
                 }
             } catch (_: CancellationException) {
                 val partialPct = ModelDownloadManager.getPartialDownloadPercent(appCtx, spec.id)
@@ -221,8 +223,12 @@ object ModelBackgroundHub {
             cancelStalePreload(null)
             return
         }
-        if (!OnDeviceLlmEngine.hasRealLocalWeights(appCtx, modelId)) return
+        if (!OnDeviceLlmEngine.hasRealLocalWeights(appCtx, modelId)) {
+            _state.update { cur -> if (cur.loadingInRamModelId == modelId) cur.copy(loadingInRamModelId = null) else cur }
+            return
+        }
         if (OnDeviceLlmEngine.isModelHotInRam(modelId)) {
+            _state.update { cur -> if (cur.loadingInRamModelId == modelId) cur.copy(loadingInRamModelId = null) else cur }
             return
         }
 
@@ -296,13 +302,16 @@ object ModelBackgroundHub {
                         downloadProgress = cur.downloadProgress - spec.id,
                         partialPercents = if (ok) cur.partialPercents - spec.id else cur.partialPercents,
                         downloadErrors = if (ok) cur.downloadErrors - spec.id else cur.downloadErrors + (spec.id to detailMessage),
-                        newlyInstalledModelIds = if (ok) cur.newlyInstalledModelIds + spec.id else cur.newlyInstalledModelIds
+                        newlyInstalledModelIds = if (ok) cur.newlyInstalledModelIds + spec.id else cur.newlyInstalledModelIds,
+                        loadingInRamModelId = if (ok) spec.id else cur.loadingInRamModelId,
+                        activeTaskLabel = if (ok) "Loading ${spec.name} into RAM..." else cur.activeTaskLabel,
+                        activeTaskProgressPct = if (ok) -1 else cur.activeTaskProgressPct
                     )
                 }
                 onFinished?.invoke(ok, detailMessage)
 
                 if (ok) {
-                    runPreloadInternal(appCtx, spec.id, spec.name)
+                    enqueuePreload(appCtx, spec.id, spec.name)
                 }
             } catch (_: CancellationException) {
                 _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress - spec.id) }

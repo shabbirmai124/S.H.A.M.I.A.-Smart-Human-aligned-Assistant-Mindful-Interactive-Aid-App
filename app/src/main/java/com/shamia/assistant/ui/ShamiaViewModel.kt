@@ -499,28 +499,47 @@ class ShamiaViewModel(
         ModelBackgroundHub.cancelStalePreload(exceptModelId = activeSpec.id)
 
         generationJob = viewModelScope.launch(Dispatchers.IO) {
+            val canCreateNote = IntentEngine.evaluatePermission(_ui.value.permissions, PermissionCapability.MANAGE_MEMORY) != PermissionPolicy.DENY
+            val cachedWebSearch = if (shouldSearch && _ui.value.telemetry.isOnline) {
+                com.shamia.assistant.engine.WebSearchClient.searchGoogleAndOpenWeb(text)
+            } else null
+
             // Plan -> Act -> Observe -> Reflect agent loop with 5-call cap & 1-retry reflection
             val (planSteps, toolCalls) = AgentLoop.planFromPrompt(text, shouldSearch)
-            val loopResult = if (toolCalls.isNotEmpty()) {
-                AgentLoop.executeLoop(
-                    planSteps = planSteps,
-                    initialCalls = toolCalls,
-                    notesProvider = { _ui.value.notes },
-                    onCreateNote = { content ->
+            val loopResult = AgentLoop.executeLoop(
+                planSteps = planSteps,
+                initialCalls = toolCalls,
+                notesProvider = { _ui.value.notes },
+                onCreateNote = { content ->
+                    if (canCreateNote) {
                         addNote(content)
                         addMemory(content, "Note")
-                    },
-                    webSearchEnabled = shouldSearch
-                )
-            } else {
-                AgentLoop.executeLoop(
-                    planSteps = planSteps,
-                    initialCalls = emptyList(),
-                    notesProvider = { _ui.value.notes },
-                    onCreateNote = { content -> addNote(content) },
-                    webSearchEnabled = shouldSearch
-                )
-            }
+                    }
+                },
+                webSearchEnabled = shouldSearch,
+                toolInvoker = { req ->
+                    if (req.toolName == "web_search" && cachedWebSearch != null) {
+                        val (summary, links) = cachedWebSearch
+                        com.shamia.assistant.engine.ToolCallResult(
+                            toolName = "web_search",
+                            succeeded = links.isNotEmpty() || summary.isNotBlank(),
+                            output = if (summary.isNotBlank()) summary else "No relevant live web results found."
+                        )
+                    } else {
+                        com.shamia.assistant.engine.AgentToolRegistry.invokeTool(
+                            request = req,
+                            notesProvider = { _ui.value.notes },
+                            onCreateNote = { content ->
+                                if (canCreateNote) {
+                                    addNote(content)
+                                    addMemory(content, "Note")
+                                }
+                            },
+                            webSearchEnabled = shouldSearch
+                        )
+                    }
+                }
+            )
             loopResult.proposedActions.forEach { proposed ->
                 stageOrExecuteAction(proposed, "Agent requested ${proposed.title}.")
             }
@@ -592,7 +611,8 @@ class ShamiaViewModel(
                     onStreamToken = { partialText ->
                         streamedNatively = true
                         tokenChannel.trySend(partialText)
-                    }
+                    },
+                    precomputedWebSearch = cachedWebSearch
                 )
             }
             tokenChannel.close()
@@ -800,7 +820,9 @@ class ShamiaViewModel(
             val current = _ui.value.alarms.find { it.id == id }
             if (current != null && current.active) {
                 voiceEngine.playAlarmChime()
-                appendMessage(HudMessage(nextId("alm-fire"), false, "Alarm chime complete ($label), ${_ui.value.identity.addressAs}.", nowLabel(), _ui.value.chatSessionId))
+                val addr = _ui.value.identity.addressAs.trim()
+                val suffix = if (addr.isNotEmpty()) ", $addr" else ""
+                appendMessage(HudMessage(nextId("alm-fire"), false, "Alarm chime complete ($label)$suffix.", nowLabel(), _ui.value.chatSessionId))
                 _ui.update { state -> state.copy(alarms = state.alarms.map { if (it.id == id) it.copy(active = false) else it }) }
             }
         }
@@ -1138,6 +1160,7 @@ class ShamiaViewModel(
     fun wipeAllData() {
         stopGeneration()
         modelSwitchJob?.cancel()
+        ModelBackgroundHub.pauseAllDownloads(getApplication())
         viewModelScope.launch(Dispatchers.IO) {
             memoryStore.clearAll()
             store.wipeAllLocalData()
