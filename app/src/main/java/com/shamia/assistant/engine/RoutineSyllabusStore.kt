@@ -18,8 +18,8 @@ class RoutineSyllabusStore(context: Context) {
     private val prefs = context.getSharedPreferences("shamia_private_vault_v1", Context.MODE_PRIVATE)
 
     fun loadIdentity(): UserIdentityProfile = UserIdentityProfile(
-        fullName = prefs.getString("full_name", "Md Shabbir Mia") ?: "Md Shabbir Mia",
-        addressAs = prefs.getString("address_as", "Sir") ?: "Sir"
+        fullName = prefs.getString("full_name", "") ?: "",
+        addressAs = prefs.getString("address_as", "") ?: ""
     )
 
     fun saveIdentity(identity: UserIdentityProfile) {
@@ -74,7 +74,7 @@ class RoutineSyllabusStore(context: Context) {
         bluetooth = prefs.getBoolean("ctrl_bt", true),
         dnd = prefs.getBoolean("ctrl_dnd", false),
         flashlight = false,
-        brightnessPct = prefs.getInt("ctrl_brightness", 100).coerceIn(25, 100)
+        brightnessPct = prefs.getInt("ctrl_brightness", 100).coerceIn(10, 100)
     )
 
     fun saveControls(controls: DeviceControlState) {
@@ -82,7 +82,7 @@ class RoutineSyllabusStore(context: Context) {
             .putBoolean("ctrl_wifi", controls.wifi)
             .putBoolean("ctrl_bt", controls.bluetooth)
             .putBoolean("ctrl_dnd", controls.dnd)
-            .putInt("ctrl_brightness", controls.brightnessPct)
+            .putInt("ctrl_brightness", controls.brightnessPct.coerceIn(10, 100))
             .apply()
     }
 
@@ -288,6 +288,26 @@ class RoutineSyllabusStore(context: Context) {
 
     fun savePermission(cap: PermissionCapability, policy: PermissionPolicy) {
         prefs.edit().putString("perm_${cap.name}", policy.name).apply()
+    }
+
+    fun exportAllAsJson(): String {
+        val root = JSONObject()
+        val id = loadIdentity()
+        root.put("identity", JSONObject().put("fullName", id.fullName).put("addressAs", id.addressAs))
+        root.put("selectedModelId", loadSelectedModelId())
+        root.put("useResearch", loadUseResearch())
+        root.put("tasks", JSONArray(prefs.getString("tasks_json", "[]")))
+        root.put("notes", JSONArray(prefs.getString("notes_json", "[]")))
+        root.put("routine", JSONArray(prefs.getString("routine_json", "[]")))
+        root.put("syllabus", JSONArray(prefs.getString("syllabus_json", "[]")))
+        val permsObj = JSONObject()
+        loadPermissions().forEach { (k, v) -> permsObj.put(k.name, v.name) }
+        root.put("permissions", permsObj)
+        return root.toString(2)
+    }
+
+    fun wipeAllLocalData() {
+        prefs.edit().clear().apply()
     }
 
     companion object {

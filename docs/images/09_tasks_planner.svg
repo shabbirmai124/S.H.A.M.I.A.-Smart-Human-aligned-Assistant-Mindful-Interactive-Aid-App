@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" width="640" height="420" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="640" height="420" rx="20" fill="#06090F" stroke="#2E4057" stroke-width="2"/>
+  <text x="28" y="36" fill="#F1F5F9" font-size="18" font-weight="700">Tasks &amp; Planner Tab — Routine, Syllabus, Tasks &amp; Notes</text>
+  <text x="28" y="56" fill="#A8B8CC" font-size="11" font-family="monospace">All items persisted locally in shared_prefs/shamia_private_vault_v1.xml</text>
+
+  <!-- Left Column: Tasks & Notes -->
+  <rect x="28" y="76" width="286" height="316" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="44" y="102" fill="#7DD3FC" font-size="13" font-weight="700">TASKS (3 PENDING)</text>
+  <rect x="44" y="116" width="254" height="46" rx="8" fill="#0E1520" stroke="#F87171"/>
+  <text x="58" y="144" fill="#F1F5F9" font-size="12">[ ] Run Robolectric suite on CI</text>
+  <rect x="44" y="170" width="254" height="46" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="58" y="198" fill="#F1F5F9" font-size="12">[ ] Test Qwen 1.5B on 6GB phone</text>
+  <rect x="44" y="224" width="254" height="46" rx="8" fill="#0E1520" stroke="#34D399"/>
+  <text x="58" y="252" fill="#34D399" font-size="12">[✓] Verify WCAG AA contrast</text>
+
+  <text x="44" y="298" fill="#7DD3FC" font-size="13" font-weight="700">QUICK NOTES</text>
+  <rect x="44" y="310" width="254" height="66" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="58" y="334" fill="#F1F5F9" font-size="12">Compare Q8 vs Q4 memory</text>
+  <text x="58" y="352" fill="#A8B8CC" font-size="11">footprint on physical ARM64 SoC.</text>
+
+  <!-- Right Column: Routine & Syllabus -->
+  <rect x="328" y="76" width="284" height="316" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="344" y="102" fill="#7DD3FC" font-size="13" font-weight="700">DAILY ROUTINE</text>
+  <rect x="344" y="116" width="252" height="46" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="358" y="138" fill="#38BDF8" font-size="10" font-family="monospace">08:00 · CLASS</text>
+  <text x="358" y="154" fill="#F1F5F9" font-size="12">Operating Systems Lecture</text>
+
+  <rect x="344" y="170" width="252" height="46" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="358" y="192" fill="#34D399" font-size="10" font-family="monospace">19:00 · STUDY</text>
+  <text x="358" y="208" fill="#F1F5F9" font-size="12">Deep Work · Virtual Memory</text>
+
+  <text x="344" y="246" fill="#7DD3FC" font-size="13" font-weight="700">UNIVERSITY SYLLABUS</text>
+  <rect x="344" y="258" width="252" height="58" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="358" y="280" fill="#FBBF24" font-size="10" font-family="monospace">CSE-301 · OPERATING SYSTEMS</text>
+  <text x="358" y="298" fill="#F1F5F9" font-size="12">Paging, TLB &amp; Thrashing</text>
+
+  <rect x="344" y="330" width="252" height="44" rx="10" fill="#0C2D48" stroke="#38BDF8"/>
+  <text x="470" y="357" fill="#7DD3FC" font-size="12" font-weight="700" text-anchor="middle">Build Study Plan from Routine</text>
+</svg>

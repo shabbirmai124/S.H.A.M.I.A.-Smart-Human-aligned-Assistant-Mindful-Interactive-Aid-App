@@ -12,8 +12,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 internal object ShamiaStateDelegates {
+
+    private val idSeq = AtomicLong(1L)
+    private fun nextId(prefix: String): String = "$prefix-${System.currentTimeMillis()}-${idSeq.getAndIncrement()}"
 
     fun preloadModelIntoRam(
         app: Application,
@@ -61,8 +65,6 @@ internal object ShamiaStateDelegates {
         if (state.installedModelIds.contains(modelId) && !spec.isBuiltInOffline) {
             if (silent) return
             ModelBackgroundHub.markRemoved(modelId)
-            scope.launch { OnDeviceLlmEngine.release() }
-            ModelDownloadManager.removeOfflineCache(app, modelId)
             val next = state.installedModelIds - modelId
             store.saveInstalledModelIds(next)
             ui.update {
@@ -70,8 +72,21 @@ internal object ShamiaStateDelegates {
                     installedModelIds = next,
                     loadedInRamModelId = if (it.loadedInRamModelId == modelId) null else it.loadedInRamModelId,
                     partialDownloadPercents = it.partialDownloadPercents - modelId,
-                    statusBanner = "Removed local weights for ${spec.name}."
+                    modelDownloadErrors = it.modelDownloadErrors - modelId,
+                    statusBanner = "Removing ${spec.name}..."
                 )
+            }
+            scope.launch {
+                val removed = OnDeviceLlmEngine.deleteModelSafely(app, modelId)
+                ui.update {
+                    it.copy(
+                        statusBanner = if (removed) {
+                            "Removed local weights for ${spec.name}."
+                        } else {
+                            "Cleared ${spec.name} from installed list."
+                        }
+                    )
+                }
             }
             return
         }
@@ -115,29 +130,26 @@ internal object ShamiaStateDelegates {
     ) {
         val state = ui.value
         val spec = state.allModels.find { it.id == modelId } ?: return
-        if (state.modelDownloadProgress.containsKey(modelId)) return
-        scope.launch {
-            val (ok, detailMessage) = ModelDownloadManager.importLocalTaskFile(app, spec, sourceUri) { pct, statusText ->
-                ui.update { cur -> cur.copy(modelDownloadProgress = cur.modelDownloadProgress + (modelId to (pct to statusText))) }
-            }
-            ui.update { cur ->
-                val nextIds = if (ok) cur.installedModelIds + modelId else cur.installedModelIds
-                if (ok) {
-                    store.saveInstalledModelIds(nextIds)
-                    store.saveSelectedModelId(spec.id)
+        if (ModelBackgroundHub.isDownloading(modelId)) return
+        ModelBackgroundHub.enqueueLocalImport(
+            context = app,
+            spec = spec,
+            sourceUri = sourceUri,
+            onFinished = { ok, detailMessage ->
+                ui.update { cur ->
+                    val nextIds = if (ok) cur.installedModelIds + modelId else cur.installedModelIds
+                    if (ok) {
+                        store.saveInstalledModelIds(nextIds)
+                        store.saveSelectedModelId(spec.id)
+                    }
+                    cur.copy(
+                        installedModelIds = nextIds,
+                        selectedModelId = if (ok) spec.id else cur.selectedModelId,
+                        statusBanner = detailMessage
+                    )
                 }
-                cur.copy(
-                    installedModelIds = nextIds,
-                    selectedModelId = if (ok) spec.id else cur.selectedModelId,
-                    modelDownloadProgress = cur.modelDownloadProgress - modelId,
-                    partialDownloadPercents = cur.partialDownloadPercents - modelId,
-                    statusBanner = detailMessage
-                )
             }
-            if (ok) {
-                ModelBackgroundHub.enqueuePreload(app, spec.id, spec.name)
-            }
-        }
+        )
     }
 
     fun installOrRemoveVoice(
@@ -171,7 +183,11 @@ internal object ShamiaStateDelegates {
                 cur.copy(
                     installedVoiceIds = nextIds,
                     voiceDownloadProgress = cur.voiceDownloadProgress - voiceId,
-                    statusBanner = "${voice.name} ready offline."
+                    statusBanner = if (ok) {
+                        "${voice.name} ready offline."
+                    } else {
+                        "Could not download ${voice.name}. Check your internet connection and retry."
+                    }
                 )
             }
         }
@@ -179,26 +195,26 @@ internal object ShamiaStateDelegates {
 
     fun addTask(ui: MutableStateFlow<ShamiaUiState>, store: RoutineSyllabusStore, title: String, high: Boolean) {
         if (title.isBlank()) return
-        val next = listOf(TaskItem("t-${System.currentTimeMillis()}", title.trim(), high)) + ui.value.tasks
+        val next = listOf(TaskItem(nextId("t"), title.trim(), high)) + ui.value.tasks
         store.saveTasks(next); ui.update { it.copy(tasks = next) }
     }
 
     fun addNote(ui: MutableStateFlow<ShamiaUiState>, store: RoutineSyllabusStore, content: String) {
         if (content.isBlank()) return
-        val next = listOf(NoteItem("n-${System.currentTimeMillis()}", content.trim())) + ui.value.notes
+        val next = listOf(NoteItem(nextId("n"), content.trim())) + ui.value.notes
         store.saveNotes(next); ui.update { it.copy(notes = next) }
     }
 
     fun addRoutine(ui: MutableStateFlow<ShamiaUiState>, store: RoutineSyllabusStore, timeLabel: String, title: String, category: RoutineCategory) {
         if (title.isBlank()) return
-        val next = ui.value.routine + RoutineItem("r-${System.currentTimeMillis()}", timeLabel.ifBlank { "Anytime" }, title.trim(), category)
+        val next = ui.value.routine + RoutineItem(nextId("r"), timeLabel.ifBlank { "Anytime" }, title.trim(), category)
         store.saveRoutine(next); ui.update { it.copy(routine = next) }
     }
 
     fun addSyllabus(ui: MutableStateFlow<ShamiaUiState>, store: RoutineSyllabusStore, code: String, title: String, topic: String, examNote: String) {
         if (topic.isBlank()) return
         val next = ui.value.syllabus + SyllabusItem(
-            "s-${System.currentTimeMillis()}",
+            nextId("s"),
             code.trim().ifBlank { "COURSE" },
             title.trim().ifBlank { "Subject" },
             topic.trim(),

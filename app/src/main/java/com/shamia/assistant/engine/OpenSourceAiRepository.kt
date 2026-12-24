@@ -33,7 +33,8 @@ data class ModelDispatchResult(
     val source: MessageSource,
     val modelLabel: String,
     val groundingLinks: List<GroundingLink>,
-    val executionMeta: ModelExecutionMeta
+    val executionMeta: ModelExecutionMeta,
+    val timedOut: Boolean = false
 )
 
 object OpenSourceAiRepository {
@@ -65,15 +66,17 @@ object OpenSourceAiRepository {
                 readTimeout = 1500
                 setRequestProperty("Cache-Control", "no-cache")
             }
-            val models = if (conn.responseCode == 200) {
-                val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val arr = res.optJSONArray("models") ?: JSONArray()
-                (0 until arr.length()).mapNotNull {
-                    arr.getJSONObject(it).optString("name").takeIf { n -> n.isNotEmpty() }
-                }
-            } else emptyList()
-            conn.disconnect()
-            models
+            try {
+                if (conn.responseCode == 200) {
+                    val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val arr = res.optJSONArray("models") ?: JSONArray()
+                    (0 until arr.length()).mapNotNull {
+                        arr.getJSONObject(it).optString("name").takeIf { n -> n.isNotEmpty() }
+                    }
+                } else emptyList()
+            } finally {
+                conn.disconnect()
+            }
         }.getOrDefault(emptyList())
         cachedOllamaTags = tags
         lastOllamaProbeMs = System.currentTimeMillis()
@@ -140,31 +143,33 @@ object OpenSourceAiRepository {
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Cache-Control", "no-cache, no-store")
             }
-            val payload = JSONObject().apply {
-                put("model", exactInstalledTag)
-                put("stream", false)
-                put("options", JSONObject().put("seed", seed))
-                put("messages", msgs)
-            }
-            conn.outputStream.use { it.write(payload.toString().toByteArray()) }
-            val out = if (conn.responseCode == 200) {
-                val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val content = res.optJSONObject("message")?.optString("content")?.trim().orEmpty()
-                val echoedModel = res.optString("model").trim()
-                if (content.isNotEmpty() && CloudModelResolver.matchesExactOllamaTag(echoedModel, requestedTag)) {
-                    VerifiedOllamaOutput(
-                        text = content,
-                        executedModel = echoedModel,
-                        engineName = "Verified Local Ollama ($echoedModel)",
-                        proof = "ollama=$echoedModel @ $base"
-                    )
-                } else {
-                    Log.e(TAG, "STRICT OLLAMA MISMATCH REJECTED | requested=$requestedTag | echoed=$echoedModel")
-                    null
+            try {
+                val payload = JSONObject().apply {
+                    put("model", exactInstalledTag)
+                    put("stream", false)
+                    put("options", JSONObject().put("seed", seed))
+                    put("messages", msgs)
                 }
-            } else null
-            conn.disconnect()
-            out
+                conn.outputStream.use { it.write(payload.toString().toByteArray()) }
+                if (conn.responseCode == 200) {
+                    val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val content = res.optJSONObject("message")?.optString("content")?.trim().orEmpty()
+                    val echoedModel = res.optString("model").trim()
+                    if (content.isNotEmpty() && CloudModelResolver.matchesExactOllamaTag(echoedModel, requestedTag)) {
+                        VerifiedOllamaOutput(
+                            text = content,
+                            executedModel = echoedModel,
+                            engineName = "Verified Local Ollama ($echoedModel)",
+                            proof = "ollama=$echoedModel @ $base"
+                        )
+                    } else {
+                        Log.e(TAG, "STRICT OLLAMA MISMATCH REJECTED | requested=$requestedTag | echoed=$echoedModel")
+                        null
+                    }
+                } else null
+            } finally {
+                conn.disconnect()
+            }
         }.getOrNull()
     }
 
@@ -178,12 +183,16 @@ object OpenSourceAiRepository {
         val t = text.trim()
         if (t.length < 2) return true
         val lower = t.lowercase(java.util.Locale.US)
-        return lower.startsWith("<!doctype") ||
-            lower.startsWith("<html") ||
-            lower.contains("502 bad gateway") ||
-            lower.contains("504 gateway") ||
-            lower.contains("service unavailable") ||
-            lower.contains("internal server error")
+        if (lower.startsWith("<!doctype") || lower.startsWith("<html")) return true
+        if (t.length <= 160) {
+            return lower.contains("502 bad gateway") ||
+                lower.contains("504 gateway") ||
+                lower.contains("503 service unavailable") ||
+                lower.contains("500 internal server error") ||
+                lower == "service unavailable" ||
+                lower == "internal server error"
+        }
+        return false
     }
 
     private fun isDirectAnswerNeededFromWeb(prompt: String): Boolean {
@@ -218,7 +227,8 @@ object OpenSourceAiRepository {
         onPhaseChanged: ((String) -> Unit)? = null,
         onStreamToken: ((String) -> Unit)? = null
     ): ModelDispatchResult {
-        val addr = identity.addressAs.trim().ifEmpty { "Sir" }
+        val addr = identity.addressAs.trim()
+        val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
         val routineSummary = routine.filter { !it.completed }.map { "${it.timeLabel}: ${it.title}" }
         val syllabusSummary = syllabus.filter { !it.completed }.map { "${it.courseCode} ${it.courseTitle}: ${it.topic}" }
         val verifiedLocal = context?.let { OnDeviceLlmEngine.verifyModelBinding(it, activeSpec.id) }
@@ -235,7 +245,7 @@ object OpenSourceAiRepository {
 
         // 1. Model Introspection Query (only mention the model when explicitly asked)
         if (CloudModelResolver.isModelIntrospectionQuery(prompt)) {
-            val reply = "You are currently using **${activeSpec.name}** (${activeSpec.params}), $addr."
+            val reply = "You are currently using **${activeSpec.name}** (${activeSpec.params})$addrSuffix."
             return ModelDispatchResult(
                 replyText = reply,
                 source = MessageSource.OFFLINE_CORE,
@@ -294,10 +304,12 @@ object OpenSourceAiRepository {
                     requestedModelId = activeSpec.id,
                     requestedModelName = activeSpec.name,
                     executedModelId = "offline-core",
-                    providerEngine = "Verified Built-In Offline Core",
+                    providerEngine = "Offline Core (not a language model)",
                     cacheBypassed = true,
                     verifiedExactModel = true,
-                    verificationProof = "engine=offline-core"
+                    verificationProof = "engine=offline-core",
+                    batteryImpact = activeSpec.batteryImpact,
+                    isOfflineDeterministicFallback = true
                 )
             )
         }
@@ -330,6 +342,26 @@ object OpenSourceAiRepository {
                     )
                 }
             )?.let { nativeOut ->
+                if (nativeOut.timedOut && nativeOut.text.isBlank()) {
+                    return ModelDispatchResult(
+                        replyText = "Inference timed out before completing. You can retry with a shorter prompt or switch to a smaller model.",
+                        source = MessageSource.OFFLINE_CORE,
+                        modelLabel = "${activeSpec.name} (timed out)",
+                        groundingLinks = links,
+                        executionMeta = ModelExecutionMeta(
+                            requestedModelId = activeSpec.id,
+                            requestedModelName = activeSpec.name,
+                            executedModelId = nativeOut.verifiedModelId,
+                            providerEngine = nativeOut.backendLabel,
+                            cacheBypassed = true,
+                            verifiedExactModel = false,
+                            verificationProof = nativeOut.verificationProof,
+                            latencyMs = nativeOut.latencyMs,
+                            batteryImpact = activeSpec.batteryImpact
+                        ),
+                        timedOut = true
+                    )
+                }
                 if (!isLowQualityOrBrokenReply(nativeOut.text) && nativeOut.verifiedModelId == activeSpec.id) {
                     val cleanReply = CloudModelResolver.sanitizeReplyForActiveModel(
                         nativeOut.text,
@@ -349,7 +381,10 @@ object OpenSourceAiRepository {
                             providerEngine = nativeOut.backendLabel,
                             cacheBypassed = true,
                             verifiedExactModel = true,
-                            verificationProof = nativeOut.verificationProof
+                            verificationProof = nativeOut.verificationProof,
+                            tokensPerSec = nativeOut.tokensPerSec.takeIf { it > 0.0 },
+                            latencyMs = nativeOut.latencyMs,
+                            batteryImpact = activeSpec.batteryImpact
                         )
                     )
                 }
@@ -416,8 +451,6 @@ object OpenSourceAiRepository {
         // Answer helpfully via Offline Core AND label the source honestly so the UI never pretends another model answered!
         val (effectiveWeb, effectiveLinks) = if (useResearch && webSummary.isNotBlank()) {
             webSummary to links
-        } else if (isOnline && isDirectAnswerNeededFromWeb(prompt)) {
-            searchGoogleAndOpenWeb(prompt)
         } else {
             "" to emptyList()
         }
@@ -459,7 +492,9 @@ object OpenSourceAiRepository {
                 providerEngine = if (verifiedLocal == null) "Offline Core ($shortTargetName not downloaded)" else "Offline Core",
                 cacheBypassed = true,
                 verifiedExactModel = false,
-                verificationProof = if (verifiedLocal == null) "weights-not-installed" else "engine-fallback"
+                verificationProof = if (verifiedLocal == null) "weights-not-installed" else "engine-fallback",
+                batteryImpact = activeSpec.batteryImpact,
+                isOfflineDeterministicFallback = true
             )
         )
     }
@@ -510,33 +545,35 @@ object OpenSourceAiRepository {
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Cache-Control", "no-cache, no-store")
             }
-            val payload = JSONObject().apply {
-                put("model", requestedModel)
-                put("messages", msgs)
-                put("temperature", 0.65)
-                put("stream", false)
-            }
-            conn.outputStream.use { it.write(payload.toString().toByteArray()) }
-            val out = if (conn.responseCode in 200..299) {
-                val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val choices = res.optJSONArray("choices")
-                val content = choices?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content")
-                    ?.trim()
-                    .orEmpty()
-                val echoed = res.optString("model").ifBlank { requestedModel }
-                if (content.isNotEmpty()) {
-                    VerifiedOllamaOutput(
-                        text = content,
-                        executedModel = echoed,
-                        engineName = "Verified Server ($echoed)",
-                        proof = "server=$echoed @ $base"
-                    )
+            try {
+                val payload = JSONObject().apply {
+                    put("model", requestedModel)
+                    put("messages", msgs)
+                    put("temperature", 0.65)
+                    put("stream", false)
+                }
+                conn.outputStream.use { it.write(payload.toString().toByteArray()) }
+                if (conn.responseCode in 200..299) {
+                    val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val choices = res.optJSONArray("choices")
+                    val content = choices?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        ?.trim()
+                        .orEmpty()
+                    val echoed = res.optString("model").ifBlank { requestedModel }
+                    if (content.isNotEmpty()) {
+                        VerifiedOllamaOutput(
+                            text = content,
+                            executedModel = echoed,
+                            engineName = "Verified Server ($echoed)",
+                            proof = "server=$echoed @ $base"
+                        )
+                    } else null
                 } else null
-            } else null
-            conn.disconnect()
-            out
+            } finally {
+                conn.disconnect()
+            }
         }.getOrNull()
     }
 

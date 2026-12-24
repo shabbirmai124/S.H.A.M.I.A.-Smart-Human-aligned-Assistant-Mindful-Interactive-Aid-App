@@ -1,6 +1,6 @@
 {
   "name": "S.H.A.M.I.A.",
-  "description": "Smart Human-aligned Assistant & Mindful Interactive Aid — offline-capable, permission-gated voice companion for Md Shabbir Mia.",
+  "description": "Local-first, permission-gated Android assistant with on-device LiteRT model support and deterministic Offline Core.",
   "requestFramePermissions": [
     "microphone"
   ],

@@ -61,7 +61,7 @@ internal object CloudModelResolver {
         identity: UserIdentityProfile,
         executedBackendId: String
     ): String {
-        val ownerName = identity.fullName.trim().ifEmpty { "Md Shabbir Mia" }
+        val ownerName = identity.fullName.trim()
         var cleaned = WebSearchClient.decodeHtmlEntities(rawText.trim(), collapseNewlines = false)
 
         cleaned = cleaned
@@ -72,7 +72,7 @@ internal object CloudModelResolver {
             .replace(Regex("Here is what live open web search found[^:]*:\\s*", RegexOption.IGNORE_CASE), "")
             .trim()
 
-        if (!ownerName.equals("Kajol", ignoreCase = true)) {
+        if (ownerName.isNotEmpty() && !ownerName.equals("Kajol", ignoreCase = true)) {
             cleaned = cleaned.replace(
                 Regex("\\bcreated\\s+by\\s+and\\s+for\\s+Kajol\\b", RegexOption.IGNORE_CASE),
                 "created by and for $ownerName"

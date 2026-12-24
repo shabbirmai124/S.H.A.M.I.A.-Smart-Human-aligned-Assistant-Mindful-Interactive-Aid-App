@@ -25,15 +25,16 @@ object ModelCatalog {
             ollamaTag = null,
             cloudModelId = "",
             hfInferenceModelId = null,
-            styleProfile = "Instant 0 MB on-device voice companion, English coach, math solver, and phone controller.",
-            summary = "Zero-download built-in local engine for instant offline assistance on any phone.",
+            styleProfile = "Deterministic local rules for math, notes, study planning, and device intents (not a language model).",
+            summary = "Offline Core — not a language model. For conversational AI, download a model.",
             isBuiltInOffline = true,
-            supportsOfflineInstall = false
+            supportsOfflineInstall = false,
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "smollm2-360m-webgpu",
-            name = "SmolLM 135M (Ultra-Fast)",
-            provider = "Hugging Face Apache 2.0 · Turbo 8x Direct",
+            name = "SmolLM 135M (LiteRT)",
+            provider = "Hugging Face Apache 2.0 · Direct .task",
             params = "135M Q8",
             sizeLabel = "0.17 GB (175 MB)",
             minRamGb = 2,
@@ -42,13 +43,14 @@ object ModelCatalog {
             ollamaTag = "smollm:135m",
             cloudModelId = "",
             hfInferenceModelId = "HuggingFaceTB/SmolLM-135M-Instruct",
-            styleProfile = "Ultra-lightweight instant voice & chat responses on any phone.",
-            summary = "Fastest 1-tap Turbo download (~175 MB) — downloads & loads into RAM in seconds."
+            styleProfile = "Lightweight local text generation for constrained RAM devices.",
+            summary = "Primary LiteRT target (~175 MB). Requires physical-device testing for tok/s benchmarks.",
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "qwen25-0.5b-webgpu",
             name = "Qwen 2.5 0.5B Instruct",
-            provider = "Alibaba Apache 2.0 · Turbo 8x Direct",
+            provider = "Alibaba Apache 2.0 · Direct .task",
             params = "0.5B Q8",
             sizeLabel = "0.5 GB Download",
             minRamGb = 2,
@@ -57,13 +59,14 @@ object ModelCatalog {
             ollamaTag = "qwen2.5:0.5b",
             cloudModelId = "",
             hfInferenceModelId = "Qwen/Qwen2.5-0.5B-Instruct",
-            styleProfile = "Fast, clear, concise local answers optimized for any Android phone.",
-            summary = "Fast 1-tap Turbo download (~529 MB) for snappy, accurate 100% offline inference."
+            styleProfile = "Fast, concise local inference for 2GB+ Android devices.",
+            summary = "Primary LiteRT target (~529 MB). Ungated .task bundle download.",
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "qwen25-1.5b-edge",
             name = "Qwen 2.5 1.5B Instruct",
-            provider = "Alibaba Apache 2.0 · Turbo 8x Direct",
+            provider = "Alibaba Apache 2.0 · Direct .task",
             params = "1.5B Q8",
             sizeLabel = "1.5 GB Download",
             minRamGb = 3,
@@ -72,28 +75,29 @@ object ModelCatalog {
             ollamaTag = "qwen2.5:1.5b",
             cloudModelId = "",
             hfInferenceModelId = "Qwen/Qwen2.5-1.5B-Instruct",
-            styleProfile = "Detailed, constructive explanations, coding help, and English tutoring.",
-            summary = "Direct 1-tap Turbo download (~1.5 GB) for strong offline reasoning on 3GB+ phones."
+            styleProfile = "Balanced local reasoning, coding help, and English tutoring.",
+            summary = "Primary LiteRT target (~1.5 GB). Recommended starting model on 3GB+ RAM.",
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "qwen25-3b-edge",
             name = "Qwen 2.5 3B Instruct",
-            provider = "Alibaba Apache 2.0 · Turbo 8x Direct",
+            provider = "Alibaba Apache 2.0 · Experimental",
             params = "3B Q8",
             sizeLabel = "2.9 GB Download",
             minRamGb = 4,
-            runtimeLabel = "On-Device LiteRT + Ollama",
+            runtimeLabel = "Experimental · LiteRT + Ollama",
             hfRepo = "litert-community/Qwen2.5-3B-Instruct",
             ollamaTag = "qwen2.5:3b",
             cloudModelId = "",
             hfInferenceModelId = "Qwen/Qwen2.5-3B-Instruct",
-            styleProfile = "Strong multi-step reasoning, coding, and writing directly on 4GB+ phones.",
-            summary = "Direct 1-tap Turbo download for Qwen 2.5 3B on mobile hardware."
+            styleProfile = "Multi-step reasoning and writing on 4GB+ phones.",
+            summary = "Experimental — heavy RAM/thermal footprint on mobile CPUs."
         ),
         OpenSourceModelSpec(
             id = "deepseek-r1-1.5b",
             name = "DeepSeek-R1 Distill 1.5B",
-            provider = "DeepSeek MIT · LiteRT Direct",
+            provider = "DeepSeek MIT · Direct .task",
             params = "1.5B Q8",
             sizeLabel = "1.6 GB Download",
             minRamGb = 4,
@@ -102,13 +106,14 @@ object ModelCatalog {
             ollamaTag = "deepseek-r1:1.5b",
             cloudModelId = "",
             hfInferenceModelId = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
-            styleProfile = "Step-by-step analytical reasoning, math, and technical problem solving.",
-            summary = "Direct 1-tap ungated .task download (~1.6 GB) for deep offline reasoning."
+            styleProfile = "Step-by-step analytical reasoning and math.",
+            summary = "Primary LiteRT target (~1.6 GB). Ungated .task bundle download.",
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "phi35-mini-free",
             name = "Phi-4 Mini Instruct",
-            provider = "Microsoft MIT · LiteRT Direct",
+            provider = "Microsoft MIT · Direct .task",
             params = "3.8B Q4",
             sizeLabel = "2.4 GB Download",
             minRamGb = 6,
@@ -117,8 +122,9 @@ object ModelCatalog {
             ollamaTag = "phi4-mini",
             cloudModelId = "",
             hfInferenceModelId = "microsoft/Phi-4-mini-instruct",
-            styleProfile = "Clear textbook-precision explanations, STEM reasoning, and coding.",
-            summary = "Direct 1-tap ungated Microsoft .task download for 6GB+ smartphones."
+            styleProfile = "STEM reasoning and code explanations for 6GB+ devices.",
+            summary = "Primary LiteRT target (~2.4 GB). Best on 6GB+ RAM smartphones.",
+            isPrimaryVerified = true
         ),
         OpenSourceModelSpec(
             id = "nvidia-nemotron-mini-4b",
@@ -133,7 +139,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "nvidia/Nemotron-Mini-4B-Instruct",
             styleProfile = "Sharp, structured, role-accurate instruction following and on-device efficiency.",
-            summary = "NVIDIA's compact 4B open-weight model (load via local Ollama `nemotron-mini` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `nemotron-mini` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "nvidia-nemotron-nano-8b",
@@ -148,7 +154,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "nvidia/Llama-3.1-Nemotron-Nano-8B-v1",
             styleProfile = "Deep analytical reasoning, step-by-step math, and production-grade software engineering.",
-            summary = "NVIDIA's flagship 8B open-source reasoning model (load via local Ollama `nemotron-nano` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `nemotron-nano` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "gemma-3-free",
@@ -163,7 +169,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "google/gemma-3-1b-it",
             styleProfile = "Warm, clear, articulate personal assistant answers.",
-            summary = "Google's compact 1B open-weight model (load via Import .task or local Ollama `gemma3:1b`)."
+            summary = "Experimental — not yet verified on physical hardware. Load via Import .task or local Ollama `gemma3:1b`."
         ),
         OpenSourceModelSpec(
             id = "gemma-4-free",
@@ -178,7 +184,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "google/gemma-3-4b-it",
             styleProfile = "Constructive, articulate, high-clarity explanations and summaries.",
-            summary = "Google's 4B Gemma 3 open-weight model (load via local Ollama `gemma3:4b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `gemma3:4b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "llama-32-free",
@@ -193,7 +199,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "meta-llama/Llama-3.2-1B-Instruct",
             styleProfile = "Natural, friendly, conversational human voice companion style.",
-            summary = "Meta mobile-first 1B model (load via Import .task or local Ollama `llama3.2:1b`)."
+            summary = "Experimental — not yet verified on physical hardware. Load via Import .task or local Ollama `llama3.2:1b`."
         ),
         OpenSourceModelSpec(
             id = "llama-32-3b-free",
@@ -208,7 +214,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "meta-llama/Llama-3.2-3B-Instruct",
             styleProfile = "Thoughtful, empathetic, well-structured human reasoning and writing.",
-            summary = "Balanced 3B Meta open model (load via Import .task or local Ollama `llama3.2:3b`)."
+            summary = "Experimental — not yet verified on physical hardware. Load via Import .task or local Ollama `llama3.2:3b`."
         ),
         OpenSourceModelSpec(
             id = "qwen3-4b-edge",
@@ -223,7 +229,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "Qwen/Qwen3-4B",
             styleProfile = "Crisp, constructive, practical assistant answers with clear takeaways.",
-            summary = "High-efficiency Qwen 3 4B open-weight model (load via local Ollama `qwen3:4b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `qwen3:4b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "smollm2-1.7b-edge",
@@ -238,7 +244,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "HuggingFaceTB/SmolLM2-1.7B-Instruct",
             styleProfile = "Compact, brisk, direct human-toned responses.",
-            summary = "Low-battery SmolLM2 1.7B open model (load via local Ollama `smollm2:1.7b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `smollm2:1.7b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "qwen3-8b-chinese",
@@ -253,7 +259,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "Qwen/Qwen3-8B",
             styleProfile = "Analytical, structured, step-by-step technical and study reasoning.",
-            summary = "Flagship 8B Qwen 3 open-weight model for 8GB+ phones (local Ollama `qwen3:8b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `qwen3:8b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "minicpm-o-26",
@@ -268,7 +274,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "openbmb/MiniCPM-o-2_6",
             styleProfile = "Natural spoken-cadence conversational replies for voice chat.",
-            summary = "Voice-first multimodal open model (local Ollama `minicpm-v:8b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `minicpm-v:8b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "glm-4-9b",
@@ -283,7 +289,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "THUDM/glm-4-9b-chat",
             styleProfile = "Precision structured reasoning and university syllabus breakdowns.",
-            summary = "9B GLM-4 open-weight model (local Ollama `glm4:9b` or Import .task)."
+            summary = "Experimental — not yet verified on physical hardware. Load via local Ollama `glm4:9b` or Import .task."
         ),
         OpenSourceModelSpec(
             id = "gpt-oss-20b-free",
@@ -298,7 +304,7 @@ object ModelCatalog {
             cloudModelId = "",
             hfInferenceModelId = "openai/gpt-oss-20b",
             styleProfile = "Warm, nuanced, high-depth human reasoning and problem solving.",
-            summary = "Open-weight 20B Mixture-of-Experts model (12GB+ RAM / LAN Ollama `gpt-oss:20b`)."
+            summary = "Experimental — not yet verified on physical hardware. Requires 12GB+ RAM or LAN Ollama `gpt-oss:20b`."
         )
     )
 
@@ -349,7 +355,7 @@ object ModelCatalog {
         AmbientTrack(
             id = "track-obsidian-focus",
             title = "Obsidian Atelier Resonance",
-            artist = "Shabbir Sound Lab",
+            artist = "Local Synth",
             mood = "Focus",
             bpm = 64,
             baseFreqHz = 146.83,
@@ -358,7 +364,7 @@ object ModelCatalog {
         AmbientTrack(
             id = "track-midnight-drive",
             title = "Midnight Telemetry Pulse",
-            artist = "Shabbir Sound Lab",
+            artist = "Local Synth",
             mood = "Energize",
             bpm = 78,
             baseFreqHz = 130.81,
@@ -367,7 +373,7 @@ object ModelCatalog {
         AmbientTrack(
             id = "track-calm-horizon",
             title = "Calm Horizon Breathing",
-            artist = "Shabbir Sound Lab",
+            artist = "Local Synth",
             mood = "Calm",
             bpm = 52,
             baseFreqHz = 110.0,

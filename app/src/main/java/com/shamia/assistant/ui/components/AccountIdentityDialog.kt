@@ -55,7 +55,7 @@ fun AccountIdentityDialog(
 ) {
     var fullName by remember { mutableStateOf(identity.fullName) }
     var addressAs by remember { mutableStateOf(identity.addressAs) }
-    val presets = listOf("Sir", "Md Shabbir Mia", "Shabbir", "Mia", "mam")
+    val presets = listOf("Friend", "Alex", "Boss", "Partner")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -73,7 +73,7 @@ fun AccountIdentityDialog(
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = TextSecondary)
                 }
             }
@@ -81,13 +81,13 @@ fun AccountIdentityDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Manage your account name and preferred form of address.",
+                    text = "Optional local profile stored only on this device.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "Account Name",
+                    text = "Display Name (optional)",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold
@@ -96,6 +96,7 @@ fun AccountIdentityDialog(
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
+                    placeholder = { Text("Enter your name") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -104,7 +105,7 @@ fun AccountIdentityDialog(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "How S.H.A.M.I.A. Addresses You",
+                    text = "Preferred Address (optional)",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold
@@ -113,6 +114,7 @@ fun AccountIdentityDialog(
                 OutlinedTextField(
                     value = addressAs,
                     onValueChange = { addressAs = it },
+                    placeholder = { Text("Leave blank for neutral tone") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -127,7 +129,7 @@ fun AccountIdentityDialog(
                     presets.forEach { preset ->
                         val selected = addressAs.equals(preset, ignoreCase = true)
                         Surface(
-                            onClick = { addressAs = preset },
+                            onClick = { addressAs = if (selected) "" else preset },
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) SapphirePulse.copy(alpha = 0.18f) else GraphiteSurface,
                             border = BorderStroke(1.dp, if (selected) SapphirePulse else CardBorder)
@@ -136,7 +138,7 @@ fun AccountIdentityDialog(
                                 text = preset,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (selected) SapphireBright else TextSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             )
                         }
                     }
@@ -145,7 +147,7 @@ fun AccountIdentityDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(fullName, addressAs) },
+                onClick = { onSave(fullName.trim(), addressAs.trim()) },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = SapphirePulse, contentColor = ObsidianVoid),
                 modifier = Modifier.testTag("identity_save_button")

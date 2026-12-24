@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.shamia.assistant.ui.theme.CardBorder
 import com.shamia.assistant.ui.theme.CardSlate
@@ -36,8 +38,8 @@ fun AddCustomHfModelCard(
     onAddCustomModel: (name: String, repoOrTag: String, minRamGb: Int) -> Unit
 ) {
     var customName by remember { mutableStateOf("") }
-    var customRepo by remember { mutableStateOf("onnx-community/gemma-3-1b-it-ONNX") }
-    var customRam by remember { mutableStateOf("4") }
+    var customRepo by remember { mutableStateOf("") }
+    var customRam by remember { mutableStateOf("2") }
 
     Surface(shape = RoundedCornerShape(14.dp), color = CardSlate, border = BorderStroke(1.dp, CardBorder)) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -50,8 +52,8 @@ fun AddCustomHfModelCard(
             OutlinedTextField(
                 value = customRepo,
                 onValueChange = { customRepo = it },
-                label = { Text("Hugging Face repo or Ollama tag") },
-                placeholder = { Text("onnx-community/gemma-3-1b-it-ONNX") },
+                label = { Text("Hugging Face .task repo or Ollama tag") },
+                placeholder = { Text("litert-community/Qwen2.5-0.5B-Instruct") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("custom_hf_repo_input")
             )
@@ -68,6 +70,7 @@ fun AddCustomHfModelCard(
                     onValueChange = { customRam = it.filter { ch -> ch.isDigit() } },
                     label = { Text("RAM GB") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.width(84.dp)
                 )
             }
@@ -78,8 +81,9 @@ fun AddCustomHfModelCard(
                         val resolvedName = customName.trim().ifEmpty {
                             repo.substringAfterLast("/").ifEmpty { repo }
                         }
-                        onAddCustomModel(resolvedName, repo, customRam.toIntOrNull() ?: 4)
+                        onAddCustomModel(resolvedName, repo, (customRam.toIntOrNull() ?: 2).coerceIn(1, 32))
                         customName = ""
+                        customRepo = ""
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = SapphirePulse, contentColor = ObsidianVoid),

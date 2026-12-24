@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" width="640" height="420" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="640" height="420" rx="20" fill="#06090F" stroke="#2E4057" stroke-width="2"/>
+  <text x="28" y="36" fill="#F1F5F9" font-size="18" font-weight="700">Phone Controls Tab — Hardware &amp; Fallback Intents</text>
+  <text x="28" y="56" fill="#A8B8CC" font-size="11" font-family="monospace">Every action passes through Permission Vault modal if set to ASK</text>
+
+  <!-- 2x3 Control Tiles -->
+  <rect x="28" y="78" width="184" height="92" rx="12" fill="#162030" stroke="#38BDF8"/>
+  <text x="44" y="108" fill="#7DD3FC" font-size="14" font-weight="700">Flashlight / Torch</text>
+  <text x="44" y="130" fill="#A8B8CC" font-size="11">Camera2 LED or pure-white</text>
+  <text x="44" y="146" fill="#A8B8CC" font-size="11">screen torch fallback</text>
+
+  <rect x="228" y="78" width="184" height="92" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="244" y="108" fill="#F1F5F9" font-size="14" font-weight="700">Do Not Disturb</text>
+  <text x="244" y="130" fill="#A8B8CC" font-size="11">Reads real OS DND state</text>
+  <text x="244" y="146" fill="#A8B8CC" font-size="11">via NotificationManager</text>
+
+  <rect x="428" y="78" width="184" height="92" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="444" y="108" fill="#F1F5F9" font-size="14" font-weight="700">Wi-Fi / Bluetooth</text>
+  <text x="444" y="130" fill="#A8B8CC" font-size="11">Opens Android system</text>
+  <text x="444" y="146" fill="#A8B8CC" font-size="11">panel intents cleanly</text>
+
+  <rect x="28" y="186" width="284" height="92" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="44" y="216" fill="#F1F5F9" font-size="14" font-weight="700">Window Brightness</text>
+  <text x="44" y="238" fill="#A8B8CC" font-size="11">Scales window.attributes.screenBrightness (10–100%)</text>
+  <rect x="44" y="252" width="252" height="6" rx="3" fill="#0E1520"/>
+  <rect x="44" y="252" width="190" height="6" rx="3" fill="#38BDF8"/>
+
+  <rect x="328" y="186" width="284" height="92" rx="12" fill="#162030" stroke="#34D399"/>
+  <text x="344" y="216" fill="#34D399" font-size="14" font-weight="700">Countdown Alarm</text>
+  <text x="344" y="242" fill="#F1F5F9" font-size="22" font-family="monospace" font-weight="700">24:58</text>
+  <text x="430" y="240" fill="#A8B8CC" font-size="11">Focus Timer · Audible Chime</text>
+
+  <!-- AudioFocus Panel -->
+  <rect x="28" y="296" width="584" height="96" rx="12" fill="#0E1520" stroke="#2E4057"/>
+  <text x="44" y="324" fill="#7DD3FC" font-size="13" font-weight="700">AudioFocus &amp; Ambient Focus Tracks</text>
+  <text x="44" y="348" fill="#A8B8CC" font-size="12">TTS requests AUDIOFOCUS_GAIN_TRANSIENT, pauses ambient synth playback during speech,</text>
+  <text x="44" y="368" fill="#A8B8CC" font-size="12">resumes cleanly when done, and abandons focus on stop/error/release.</text>
+</svg>

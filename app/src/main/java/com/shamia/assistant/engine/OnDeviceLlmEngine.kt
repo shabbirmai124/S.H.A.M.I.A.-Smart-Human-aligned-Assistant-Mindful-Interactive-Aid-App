@@ -1,5 +1,6 @@
 package com.shamia.assistant.engine
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import android.util.Log
@@ -7,10 +8,15 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import com.shamia.assistant.model.HudMessage
 import com.shamia.assistant.model.OpenSourceModelSpec
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -22,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class VerifiedLocalWeights(
@@ -38,31 +45,39 @@ data class VerifiedNativeOutput(
     val verifiedModelId: String,
     val weightsFileName: String,
     val weightsSizeMb: Long,
-    val verificationProof: String
+    val verificationProof: String,
+    val tokensPerSec: Double = 0.0,
+    val latencyMs: Long = 0L,
+    val timedOut: Boolean = false
 )
 
 data class LlmRuntimeSnapshot(
     val loadedModelId: String? = null,
     val loadingModelId: String? = null,
     val backendLabel: String = "",
-    val lastLoadMs: Long = 0L
+    val lastLoadMs: Long = 0L,
+    val lastFallbackMessage: String? = null,
+    val lastLoadError: String? = null
 )
 
 /**
- * True On-Device Offline Neural LLM Runtime powered by MediaPipe GenAI / LiteRT.
- * Engineered for reliable, bug-free local execution across Android phones:
- * - Single-source-of-truth [runtimeState] StateFlow synchronized across ViewModel & BackgroundService
- * - Live [HardwareOptimizer] execution plans (RAM, ABI, SoC/GPU, thermal headroom, dynamic maxTokens)
- * - Dynamic thread priority (background during RAM pre-warm, normal/fast during active generation)
- * - Stall-aware streaming watchdog + deadlock-free cancellation before session.close()
- * - Idle-safe [releaseIfIdle] hook for Android ComponentCallbacks2 low-memory trim events
+ * On-device LLM runtime backed by MediaPipe GenAI / LiteRT.
+ * Guarantees:
+ * - Strict modelId allowlist regex `^[a-z0-9._-]+$` and canonicalized directory containment.
+ * - OOM guard requiring available RAM >= modelBytes * 1.3 before native load.
+ * - Per-request LlmInferenceSession always closed in `finally`; engine nulled on model switch.
+ * - Configurable inference timeout (default 60s) with cooperative cancellation.
+ * - Emits GPU->CPU fallback events for UI snackbar reporting and logging.
  */
 object OnDeviceLlmEngine {
 
     private const val TAG = "ShamiaOnDeviceLLM"
     private const val MIN_REAL_MODEL_BYTES = 10L * 1024L * 1024L
-    private const val MAX_GENERATION_TOTAL_MS = 110_000L
-    private const val MAX_TOKEN_STALL_MS = 38_000L
+    const val DEFAULT_INFERENCE_TIMEOUT_MS = 60_000L
+    private const val MAX_TOKEN_STALL_MS = 35_000L
+    const val OOM_RAM_MULTIPLIER = 1.3
+
+    private val MODEL_ID_REGEX = Regex("^[a-z0-9._-]+$")
 
     private val engineDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "shamia-local-llm").apply { isDaemon = true }
@@ -82,6 +97,9 @@ object OnDeviceLlmEngine {
     private val _runtimeState = MutableStateFlow(LlmRuntimeSnapshot())
     val runtimeState: StateFlow<LlmRuntimeSnapshot> = _runtimeState.asStateFlow()
 
+    private val _fallbackEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val fallbackEvents: SharedFlow<String> = _fallbackEvents.asSharedFlow()
+
     @Volatile
     private var loadedModelId: String? = null
     @Volatile
@@ -90,12 +108,51 @@ object OnDeviceLlmEngine {
     private var activeBackendLabel: String = "CPU"
     @Volatile
     private var nativeLibUnavailable: Boolean = false
+    @Volatile
+    private var lastEngineInitError: String? = null
     private var llmInference: LlmInference? = null
 
     @Volatile
     private var activeSession: LlmInferenceSession? = null
     private val cancelledFlag = AtomicBoolean(false)
     private val generatingFlag = AtomicBoolean(false)
+    private val activeSessionCount = AtomicInteger(0)
+    private val lastCancelTimestampMs = AtomicLong(0L)
+
+    @Volatile
+    var inferenceTimeoutMs: Long = DEFAULT_INFERENCE_TIMEOUT_MS
+
+    /**
+     * Validates model IDs against path traversal and unexpected characters.
+     */
+    fun isValidModelId(modelId: String): Boolean {
+        if (modelId.isBlank() || modelId.length > 96) return false
+        if (modelId == "." || modelId == ".." || modelId.contains("..")) return false
+        return MODEL_ID_REGEX.matches(modelId)
+    }
+
+    /**
+     * Resolves a canonicalized directory strictly inside `filesDir/models/`.
+     */
+    fun resolveSafeModelDir(filesDir: File, modelId: String): File? {
+        if (!isValidModelId(modelId)) return null
+        return runCatching {
+            val modelsRoot = File(filesDir, "models").canonicalFile
+            val candidate = File(modelsRoot, modelId).canonicalFile
+            if (candidate.path.startsWith(modelsRoot.path + File.separator)) candidate else null
+        }.getOrNull()
+    }
+
+    /**
+     * Pure OOM guard math: requires available system RAM >= modelSizeBytes * 1.3.
+     */
+    fun hasSufficientRamForModel(availRamBytes: Long, modelBytes: Long): Boolean {
+        if (modelBytes <= 0L) return true
+        val required = (modelBytes.toDouble() * OOM_RAM_MULTIPLIER).toLong()
+        return availRamBytes >= required
+    }
+
+    fun currentActiveSessionCount(): Int = activeSessionCount.get()
 
     fun invalidateCache(modelId: String? = null) {
         if (modelId == null) bindingCache.clear() else bindingCache.remove(modelId)
@@ -121,6 +178,10 @@ object OnDeviceLlmEngine {
     }
 
     fun verifyModelBinding(context: Context, modelId: String): VerifiedLocalWeights? {
+        if (!isValidModelId(modelId)) {
+            Log.w(TAG, "Rejected unsafe modelId: $modelId")
+            return null
+        }
         val cached = bindingCache[modelId]
         if (cached != null) {
             val f = cached.verified.file
@@ -131,7 +192,7 @@ object OnDeviceLlmEngine {
             }
         }
 
-        val modelDir = File(context.filesDir, "models/$modelId")
+        val modelDir = resolveSafeModelDir(context.filesDir, modelId) ?: return null
         if (!modelDir.exists() || !modelDir.isDirectory) return null
         val canonicalDir = runCatching { modelDir.canonicalPath }.getOrNull() ?: return null
 
@@ -153,7 +214,7 @@ object OnDeviceLlmEngine {
         }.orEmpty()
 
         val weightsFile = if (expectedFileName != null) {
-            candidates.firstOrNull { it.name == expectedFileName } ?: candidates.firstOrNull()
+            candidates.firstOrNull { it.name == expectedFileName }
         } else {
             candidates.firstOrNull()
         } ?: return null
@@ -184,13 +245,13 @@ object OnDeviceLlmEngine {
     fun scanAllInstalledModelIds(context: Context, catalogIds: List<String>): Set<String> {
         val found = mutableSetOf("offline-core")
         catalogIds.forEach { id ->
-            if (id != "offline-core" && hasRealLocalWeights(context, id)) {
+            if (id != "offline-core" && isValidModelId(id) && hasRealLocalWeights(context, id)) {
                 found.add(id)
             }
         }
         val modelsRoot = File(context.filesDir, "models")
         modelsRoot.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
-            if (hasRealLocalWeights(context, dir.name)) {
+            if (isValidModelId(dir.name) && hasRealLocalWeights(context, dir.name)) {
                 found.add(dir.name)
             }
         }
@@ -213,16 +274,46 @@ object OnDeviceLlmEngine {
     fun isModelHotInRam(modelId: String): Boolean =
         llmInference != null && loadedModelId == modelId
 
+    fun isCancelled(): Boolean = cancelledFlag.get()
+
     fun cancelGeneration() {
         cancelledFlag.set(true)
+        lastCancelTimestampMs.set(System.currentTimeMillis())
         runCatching {
             activeSession?.cancelGenerateResponseAsync()
         }
     }
 
+    /**
+     * Cancels any active generation and releases native handles before deleting model weights on disk.
+     */
+    suspend fun deleteModelSafely(context: Context, modelId: String): Boolean {
+        if (!isValidModelId(modelId)) return false
+        if (loadedModelId == modelId || generatingFlag.get()) {
+            cancelGeneration()
+        }
+        mutex.withLock {
+            withContext(engineDispatcher) {
+                if (loadedModelId == modelId) {
+                    closeInternal()
+                }
+            }
+        }
+        invalidateCache(modelId)
+        val safeDir = resolveSafeModelDir(context.filesDir, modelId) ?: return false
+        return runCatching { safeDir.deleteRecursively() }.getOrDefault(false)
+    }
+
     suspend fun preloadModel(context: Context, modelId: String): Pair<Boolean, String> {
-        if (nativeLibUnavailable) return false to ""
-        val verified = verifyModelBinding(context, modelId) ?: return false to ""
+        if (!isValidModelId(modelId)) return false to "Invalid model ID '$modelId'."
+        if (nativeLibUnavailable) {
+            val abis = android.os.Build.SUPPORTED_ABIS.joinToString()
+            val msg = "On-device LiteRT runtime unavailable on this CPU ($abis). Use an ARM64 phone or local Ollama."
+            _fallbackEvents.tryEmit(msg)
+            return false to msg
+        }
+        val verified = verifyModelBinding(context, modelId)
+            ?: return false to "Model weights not found or failed verification for $modelId."
         if (llmInference != null && loadedModelId == modelId && loadedModelPath == verified.file.canonicalPath) {
             return true to activeBackendLabel
         }
@@ -233,8 +324,14 @@ object OnDeviceLlmEngine {
                     ensureLoadedStrict(context, verified)
                     true to activeBackendLabel
                 } catch (t: Throwable) {
-                    Log.w(TAG, "Background preload skipped for $modelId: ${t.message}")
-                    false to ""
+                    val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "Failed to load $modelId into RAM."
+                    Log.w(TAG, "Preload failed for $modelId: $errMsg", t)
+                    _runtimeState.value = _runtimeState.value.copy(
+                        loadingModelId = null,
+                        lastLoadError = errMsg
+                    )
+                    _fallbackEvents.tryEmit(errMsg)
+                    false to errMsg
                 } finally {
                     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
                 }
@@ -250,20 +347,19 @@ object OnDeviceLlmEngine {
         }
     }
 
-    /**
-     * Called from Android onTrimMemory under critical system memory pressure.
-     * Safely releases an idle model from RAM without ever interrupting an active reply.
-     */
     fun releaseIfIdle() {
         if (generatingFlag.get()) return
-        if (mutex.tryLock()) {
-            try {
-                if (!generatingFlag.get() && llmInference != null) {
-                    Log.i(TAG, "System low-memory trim: releasing idle model $loadedModelId to protect app stability")
-                    closeInternal()
+        CoroutineScope(engineDispatcher).launch {
+            if (generatingFlag.get()) return@launch
+            if (mutex.tryLock()) {
+                try {
+                    if (!generatingFlag.get() && llmInference != null) {
+                        Log.i(TAG, "Low-memory trim: releasing idle model $loadedModelId")
+                        closeInternal()
+                    }
+                } finally {
+                    mutex.unlock()
                 }
-            } finally {
-                mutex.unlock()
             }
         }
     }
@@ -278,6 +374,7 @@ object OnDeviceLlmEngine {
         runCatching { activeSession?.cancelGenerateResponseAsync() }
         runCatching { activeSession?.close() }
         activeSession = null
+        activeSessionCount.set(0)
         runCatching { llmInference?.close() }
         llmInference = null
         loadedModelId = null
@@ -302,13 +399,19 @@ object OnDeviceLlmEngine {
             LlmInference.createFromOptions(appContext, builder.build())
         } catch (ule: UnsatisfiedLinkError) {
             nativeLibUnavailable = true
-            Log.w(TAG, "Native MediaPipe LiteRT binary unavailable on this ABI (${HardwareOptimizer.detectSocLabel()}): ${ule.message}")
+            lastEngineInitError = "Native MediaPipe LiteRT library unavailable on this ABI (${android.os.Build.SUPPORTED_ABIS.joinToString()})."
+            Log.w(TAG, lastEngineInitError!!, ule)
             null
         } catch (t: Throwable) {
+            lastEngineInitError = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
             if (attempt.backend == LlmInference.Backend.GPU) {
                 gpuUnsupportedModels.add(modelId)
+                val msg = "GPU backend failed for $modelId; falling back to CPU."
+                Log.w(TAG, msg, t)
+                _fallbackEvents.tryEmit(msg)
+            } else {
+                Log.w(TAG, "Create engine failed for $modelId (backend=${attempt.label}, maxTokens=${attempt.maxTokens}): $lastEngineInitError")
             }
-            Log.w(TAG, "Create engine failed for $modelId (backend=${attempt.label}, maxTokens=${attempt.maxTokens}): ${t.message}")
             null
         }
     }
@@ -316,33 +419,53 @@ object OnDeviceLlmEngine {
     private fun ensureLoadedStrict(context: Context, verified: VerifiedLocalWeights): LlmInference {
         val canonicalPath = verified.file.canonicalPath
         if (llmInference != null && loadedModelId == verified.modelId && loadedModelPath == canonicalPath) {
-            _runtimeState.value = LlmRuntimeSnapshot(
+            _runtimeState.value = _runtimeState.value.copy(
                 loadedModelId = verified.modelId,
                 loadingModelId = null,
-                backendLabel = activeBackendLabel
+                backendLabel = activeBackendLabel,
+                lastLoadError = null
             )
             return llmInference!!
         }
         if (nativeLibUnavailable) {
-            throw IllegalStateException("Native MediaPipe runtime unavailable on this ABI")
+            val abis = android.os.Build.SUPPORTED_ABIS.joinToString()
+            throw IllegalStateException("Native MediaPipe runtime unavailable on this CPU ($abis). Use an ARM64 phone or local Ollama.")
+        }
+        if (!verified.file.isFile || !ModelDownloadManager.hasValidBundleHeader(verified.file)) {
+            throw IllegalStateException("Model file '${verified.file.name}' is corrupted or missing a valid PK/TFL3 header. Delete and re-download it.")
         }
 
         val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+
+        // OOM guard: require available memory >= model size * 1.3 before native allocation
+        if (!hasSufficientRamForModel(memInfo.availMem, verified.file.length())) {
+            val availMb = memInfo.availMem / (1024L * 1024L)
+            val needMb = ((verified.file.length() * OOM_RAM_MULTIPLIER) / (1024.0 * 1024.0)).toLong()
+            val msg = "OOM guard: $availMb MB free RAM, need ~$needMb MB to load ${verified.file.name} safely."
+            Log.w(TAG, msg)
+            _fallbackEvents.tryEmit(msg)
+            throw OutOfMemoryError(msg)
+        }
+
         val gpuBannedForThisModel = HardwareOptimizer.isLikelyEmulator() || gpuUnsupportedModels.contains(verified.modelId)
         val plan = HardwareOptimizer.computeInferencePlan(appCtx, verified.file, gpuBannedForThisModel)
 
-        // Release previous model first and hint GC if free RAM is tight before allocating native weights
         if (llmInference != null) {
             closeInternal()
         }
         HardwareOptimizer.reclaimHeapIfTight(plan.availRamMb)
 
-        _runtimeState.value = _runtimeState.value.copy(loadingModelId = verified.modelId)
+        _runtimeState.value = _runtimeState.value.copy(loadingModelId = verified.modelId, lastLoadError = null)
+        lastEngineInitError = null
         val loadStartMs = System.currentTimeMillis()
 
         var engine: LlmInference? = null
         var chosenBackend = "CPU"
         var chosenMaxTokens = 512
+        var hadGpuAttemptFail = false
 
         for (attempt in plan.attempts) {
             if (nativeLibUnavailable) break
@@ -352,13 +475,21 @@ object OnDeviceLlmEngine {
                 chosenBackend = attempt.label
                 chosenMaxTokens = attempt.maxTokens
                 break
+            } else if (attempt.backend == LlmInference.Backend.GPU) {
+                hadGpuAttemptFail = true
             }
         }
 
         if (engine == null) {
-            _runtimeState.value = _runtimeState.value.copy(loadingModelId = null)
-            throw IllegalStateException("Unable to initialize MediaPipe LlmInference for ${verified.file.name}")
+            val reason = lastEngineInitError?.let { " ($it)" }.orEmpty()
+            val errMsg = "Unable to initialize ${verified.file.name}$reason."
+            _runtimeState.value = _runtimeState.value.copy(loadingModelId = null, lastLoadError = errMsg)
+            throw IllegalStateException(errMsg)
         }
+
+        val fallbackMsg = if (hadGpuAttemptFail && chosenBackend == "CPU") {
+            "GPU unavailable for ${verified.modelId} — running on CPU fallback."
+        } else null
 
         val elapsedMs = System.currentTimeMillis() - loadStartMs
         activeBackendLabel = chosenBackend
@@ -369,11 +500,13 @@ object OnDeviceLlmEngine {
             loadedModelId = verified.modelId,
             loadingModelId = null,
             backendLabel = chosenBackend,
-            lastLoadMs = elapsedMs
+            lastLoadMs = elapsedMs,
+            lastFallbackMessage = fallbackMsg,
+            lastLoadError = null
         )
         Log.i(
             TAG,
-            "OFFLINE MODEL LOADED | modelId=${verified.modelId} | file=${verified.file.name} | size=${verified.sizeMb}MB | backend=$chosenBackend | maxTokens=$chosenMaxTokens | freeRam=${plan.availRamMb}MB | thermal=${plan.thermalLabel} | loadMs=$elapsedMs"
+            "LOADED | id=${verified.modelId} | file=${verified.file.name} | size=${verified.sizeMb}MB | backend=$chosenBackend | maxTokens=$chosenMaxTokens | freeRam=${plan.availRamMb}MB | loadMs=$elapsedMs"
         )
         return engine
     }
@@ -385,29 +518,34 @@ object OnDeviceLlmEngine {
         history: List<HudMessage>,
         userPrompt: String,
         webContext: String,
+        timeoutMs: Long = inferenceTimeoutMs,
         onPhaseChanged: ((String) -> Unit)? = null,
         onPartialResponse: (accumulatedText: String) -> Unit
     ): VerifiedNativeOutput? {
-        if (nativeLibUnavailable) return null
+        if (nativeLibUnavailable || !isValidModelId(spec.id)) return null
         val verified = verifyModelBinding(context, spec.id) ?: return null
 
         return mutex.withLock {
             withContext(engineDispatcher) {
                 cancelledFlag.set(false)
                 generatingFlag.set(true)
+                val genStartMs = System.currentTimeMillis()
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
                 try {
                     val needsLoad = llmInference == null ||
                         loadedModelId != verified.modelId ||
                         loadedModelPath != verified.file.canonicalPath
                     if (needsLoad) {
-                        onPhaseChanged?.invoke("Loading ${spec.name.substringBefore(" (")} into local RAM...")
+                        onPhaseChanged?.invoke("Loading ${spec.name.substringBefore(" (")} into RAM...")
                     }
 
                     val engine = try {
                         ensureLoadedStrict(context, verified)
                     } catch (t: Throwable) {
-                        Log.e(TAG, "Failed to load local model ${spec.id}", t)
+                        val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "Failed to load ${spec.name}."
+                        Log.e(TAG, "Failed to load local model ${spec.id}: $errMsg", t)
+                        _runtimeState.value = _runtimeState.value.copy(loadingModelId = null, lastLoadError = errMsg)
+                        _fallbackEvents.tryEmit(errMsg)
                         null
                     } ?: return@withContext null
 
@@ -417,39 +555,40 @@ object OnDeviceLlmEngine {
                         return@withContext null
                     }
 
-                    onPhaseChanged?.invoke("Generating on ${spec.name.substringBefore(" (")} ($activeBackendLabel)...")
+                    onPhaseChanged?.invoke("Generating (${activeBackendLabel})...")
                     val isSeq128 = verified.file.name.contains("seq128", ignoreCase = true)
 
-                    // Attempt 1: Clean natural prompt sized safely for the model's prefill window (works with MediaPipe bundles that inject prompt templates)
+                    var timedOutFlag = false
+
                     val cleanNaturalPrompt = buildNaturalPrompt(
                         history = history,
                         userPrompt = userPrompt,
                         webContext = webContext,
                         compactPrefill = isSeq128
                     )
-                    var finalReply = runStreamingSession(engine, spec, cleanNaturalPrompt, onPartialResponse)
-                        ?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
+                    val attempt1 = runStreamingSession(engine, spec, cleanNaturalPrompt, timeoutMs, onPartialResponse)
+                    timedOutFlag = timedOutFlag || attempt1.timedOut
+                    var finalReply = attempt1.text?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
 
-                    // Attempt 2: Exact model-family chat template (Qwen/DeepSeek/SmolLM ChatML, Gemma, Llama, Phi, Nemotron)
-                    if (finalReply.isNullOrBlank() && !cancelledFlag.get()) {
+                    if (finalReply.isNullOrBlank() && !cancelledFlag.get() && !timedOutFlag) {
                         val formattedPrompt = buildCompactMobilePrompt(
                             spec = spec,
                             history = if (isSeq128) emptyList() else history,
                             userPrompt = if (isSeq128) userPrompt.take(220) else userPrompt,
                             webContext = if (isSeq128) "" else webContext
                         )
-                        finalReply = runStreamingSession(engine, spec, formattedPrompt, onPartialResponse)
-                            ?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
+                        val attempt2 = runStreamingSession(engine, spec, formattedPrompt, timeoutMs, onPartialResponse)
+                        timedOutFlag = timedOutFlag || attempt2.timedOut
+                        finalReply = attempt2.text?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
                     }
 
-                    // Attempt 3: Direct concise user prompt alone (guarantees prefill fits even on strict seq128 bundles)
-                    if (finalReply.isNullOrBlank() && !cancelledFlag.get() && cleanNaturalPrompt != userPrompt.take(280)) {
-                        finalReply = runStreamingSession(engine, spec, userPrompt.take(280), onPartialResponse)
-                            ?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
+                    if (finalReply.isNullOrBlank() && !cancelledFlag.get() && !timedOutFlag && cleanNaturalPrompt != userPrompt.take(280)) {
+                        val attempt3 = runStreamingSession(engine, spec, userPrompt.take(280), timeoutMs, onPartialResponse)
+                        timedOutFlag = timedOutFlag || attempt3.timedOut
+                        finalReply = attempt3.text?.takeIf { isMeaningfulModelOutput(it, userPrompt) }
                     }
 
-                    // Attempt 4: Direct battle-tested synchronous engine.generateResponse() fallback
-                    if (finalReply.isNullOrBlank() && !cancelledFlag.get()) {
+                    if (finalReply.isNullOrBlank() && !cancelledFlag.get() && !timedOutFlag) {
                         finalReply = try {
                             val syncRaw = engine.generateResponse(userPrompt.take(280))
                             val cleaned = cleanRawTokens(syncRaw.orEmpty())
@@ -463,16 +602,35 @@ object OnDeviceLlmEngine {
                         }
                     }
 
-                    if (finalReply.isNullOrBlank()) null
-                    else {
-                        Log.i(TAG, "STRICT LOCAL REPLY | modelId=${spec.id} | file=${verified.file.name} | backend=$activeBackendLabel | chars=${finalReply.length}")
+                    val elapsedMs = (System.currentTimeMillis() - genStartMs).coerceAtLeast(1L)
+                    if (finalReply.isNullOrBlank()) {
+                        if (timedOutFlag) {
+                            return@withContext VerifiedNativeOutput(
+                                text = "",
+                                backendLabel = "On-Device ($activeBackendLabel)",
+                                verifiedModelId = spec.id,
+                                weightsFileName = verified.file.name,
+                                weightsSizeMb = verified.sizeMb,
+                                verificationProof = "timeout=${timeoutMs}ms",
+                                latencyMs = elapsedMs,
+                                timedOut = true
+                            )
+                        }
+                        null
+                    } else {
+                        val estTokens = (finalReply.length / 4.0).coerceAtLeast(1.0)
+                        val tokPerSec = estTokens / (elapsedMs / 1000.0)
+                        Log.i(TAG, "REPLY | id=${spec.id} | backend=$activeBackendLabel | chars=${finalReply.length} | tok/s=${"%.1f".format(tokPerSec)}")
                         VerifiedNativeOutput(
                             text = finalReply,
                             backendLabel = "On-Device ($activeBackendLabel)",
                             verifiedModelId = spec.id,
                             weightsFileName = verified.file.name,
                             weightsSizeMb = verified.sizeMb,
-                            verificationProof = "file=${verified.file.name} · sha=${verified.fingerprint} · $activeBackendLabel"
+                            verificationProof = "file=${verified.file.name} · sha=${verified.fingerprint} · $activeBackendLabel",
+                            tokensPerSec = tokPerSec,
+                            latencyMs = elapsedMs,
+                            timedOut = timedOutFlag
                         )
                     }
                 } finally {
@@ -482,27 +640,27 @@ object OnDeviceLlmEngine {
         }
     }
 
+    private data class SessionResult(val text: String?, val timedOut: Boolean)
+
     private fun isMeaningfulModelOutput(reply: String, userPrompt: String): Boolean {
         val trimmed = reply.trim()
         if (trimmed.length < 3) return false
         if (!trimmed.any { it.isLetterOrDigit() }) return false
         val normReply = trimmed.lowercase().replace(Regex("\\s+"), " ").trimEnd('.', '?', '!')
         val normPrompt = userPrompt.trim().lowercase().replace(Regex("\\s+"), " ").trimEnd('.', '?', '!')
-        // Reject pure prompt echo so the engine retries with the model's explicit chat template
-        if (normReply == normPrompt) return false
-        return true
+        return normReply != normPrompt
     }
 
     private fun runStreamingSession(
         engine: LlmInference,
         spec: OpenSourceModelSpec,
         prompt: String,
+        timeoutMs: Long,
         onPartialResponse: (accumulatedText: String) -> Unit
-    ): String? {
+    ): SessionResult {
         val idLower = spec.id.lowercase()
         val temp = when {
-            idLower.contains("deepseek") -> 0.55f
-            idLower.contains("smollm") -> 0.55f
+            idLower.contains("deepseek") || idLower.contains("smollm") -> 0.55f
             idLower.contains("qwen") -> 0.65f
             idLower.contains("gemma") || idLower.contains("llama") -> 0.70f
             else -> 0.62f
@@ -518,14 +676,16 @@ object OnDeviceLlmEngine {
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to create LlmInferenceSession for ${spec.id}", t)
             null
-        } ?: return null
+        } ?: return SessionResult(null, false)
 
         activeSession = session
+        activeSessionCount.incrementAndGet()
         val buffer = StringBuilder()
         val startMs = System.currentTimeMillis()
         val lastActivityMs = AtomicLong(startMs)
         val lastEmitMs = AtomicLong(0L)
-        var timedOutOrCancelled = false
+        var timedOut = false
+        var cancelled = false
 
         return try {
             session.addQueryChunk(prompt)
@@ -537,7 +697,7 @@ object OnDeviceLlmEngine {
                         buffer.append(partialResult)
                     }
                     val prevEmit = lastEmitMs.get()
-                    if (done || now - prevEmit >= 45L) {
+                    if (done || now - prevEmit >= 16L) {
                         lastEmitMs.set(now)
                         val snapshot = synchronized(buffer) { buffer.toString() }
                         val cleanedSoFar = cleanRawTokens(snapshot)
@@ -548,28 +708,28 @@ object OnDeviceLlmEngine {
                 }
             }
 
-            // Stall-aware watchdog: allows long constructive replies on mid-range CPUs while aborting real hangs/cancellations cleanly
             var futureResult: String? = null
+            val safeTimeoutMs = timeoutMs.coerceAtLeast(5_000L)
             while (true) {
                 if (cancelledFlag.get()) {
-                    timedOutOrCancelled = true
+                    cancelled = true
                     break
                 }
                 val now = System.currentTimeMillis()
-                if (now - startMs > MAX_GENERATION_TOTAL_MS || now - lastActivityMs.get() > MAX_TOKEN_STALL_MS) {
-                    timedOutOrCancelled = true
-                    Log.w(TAG, "Generation watchdog triggered (total=${now - startMs}ms, idle=${now - lastActivityMs.get()}ms)")
+                if (now - startMs > safeTimeoutMs || now - lastActivityMs.get() > MAX_TOKEN_STALL_MS) {
+                    timedOut = true
+                    Log.w(TAG, "Inference timeout triggered (elapsed=${now - startMs}ms, idle=${now - lastActivityMs.get()}ms)")
                     break
                 }
                 try {
-                    futureResult = future.get(150L, TimeUnit.MILLISECONDS)
+                    futureResult = future.get(60L, TimeUnit.MILLISECONDS)
                     break
                 } catch (_: java.util.concurrent.TimeoutException) {
-                    // Still actively generating; continue polling
+                    // Continue polling cooperatively for <200ms cancel response
                 }
             }
 
-            if (timedOutOrCancelled) {
+            if (timedOut || cancelled) {
                 runCatching { session.cancelGenerateResponseAsync() }
             }
 
@@ -577,19 +737,20 @@ object OnDeviceLlmEngine {
             val finalText = cleanRawTokens(
                 if (accumulated.isNotEmpty()) accumulated else futureResult.orEmpty()
             )
-            finalText.takeIf { it.isNotBlank() }
+            SessionResult(finalText.takeIf { it.isNotBlank() }, timedOut)
         } catch (t: Throwable) {
             runCatching { session.cancelGenerateResponseAsync() }
             Log.w(TAG, "Streaming session interrupted: ${t.message}")
             val accumulated = synchronized(buffer) { buffer.toString() }
-            cleanRawTokens(accumulated).takeIf { it.isNotBlank() }
+            SessionResult(cleanRawTokens(accumulated).takeIf { it.isNotBlank() }, timedOut)
         } finally {
             runCatching {
-                if (timedOutOrCancelled || cancelledFlag.get()) {
+                if (timedOut || cancelled || cancelledFlag.get()) {
                     session.cancelGenerateResponseAsync()
                 }
                 session.close()
             }
+            activeSessionCount.decrementAndGet()
             if (activeSession === session) {
                 activeSession = null
             }
@@ -602,13 +763,9 @@ object OnDeviceLlmEngine {
         webContext: String,
         compactPrefill: Boolean = false
     ): String {
-        if (compactPrefill) {
-            return userPrompt.take(300)
-        }
+        if (compactPrefill) return userPrompt.take(300)
         val recent = history.takeLast(2)
-        if (recent.isEmpty() && webContext.isBlank()) {
-            return userPrompt
-        }
+        if (recent.isEmpty() && webContext.isBlank()) return userPrompt
         return buildString {
             recent.forEach { msg ->
                 val role = if (msg.isUser) "User" else "Assistant"
@@ -627,7 +784,7 @@ object OnDeviceLlmEngine {
         userPrompt: String,
         webContext: String
     ): String {
-        val conciseSystem = "You are S.H.A.M.I.A., a helpful, accurate personal assistant. Answer clearly and directly."
+        val conciseSystem = "You are S.H.A.M.I.A., a concise, accurate Android assistant."
         val promptWithWeb = if (webContext.isNotBlank()) {
             "$userPrompt\n\nFacts:\n${webContext.take(600)}"
         } else {

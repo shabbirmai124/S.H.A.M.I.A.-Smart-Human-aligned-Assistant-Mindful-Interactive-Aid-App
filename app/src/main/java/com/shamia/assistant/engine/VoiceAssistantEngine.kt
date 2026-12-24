@@ -3,7 +3,9 @@ package com.shamia.assistant.engine
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
@@ -36,30 +38,68 @@ class VoiceAssistantEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitFailed = false
     private var pendingSpeakText: String? = null
     private var speakingChangedCallback: ((Boolean) -> Unit)? = null
     private var speechDoneCallback: (() -> Unit)? = null
+    private var ttsInitFailedCallback: ((String) -> Unit)? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var currentVoiceGender: com.shamia.assistant.model.VoiceGender =
         com.shamia.assistant.model.VoiceGender.FEMALE
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusRequest: AudioFocusRequest? = null
     private var ambientJob: Job? = null
+    private var lastAmbientChords: List<Double> = emptyList()
+    private var lastAmbientBpm: Int = 64
+    private var ambientPausedForTts = false
     @Volatile
     private var ambientVolume: Float = 0.25f
     @Volatile
     private var interactionSoundEnabled: Boolean = true
 
+    private fun requestTransientAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        stopSpeaking()
+                    }
+                }
+                .build()
+            focusRequest = req
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        val am = audioManager ?: return
+        val req = focusRequest ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+        focusRequest = null
+    }
+
     fun initTts(
         initialGender: com.shamia.assistant.model.VoiceGender = com.shamia.assistant.model.VoiceGender.FEMALE,
         onSpeakingChanged: (Boolean) -> Unit,
-        onSpeechDone: (() -> Unit)? = null
+        onSpeechDone: (() -> Unit)? = null,
+        onTtsInitFailed: ((String) -> Unit)? = null
     ) {
         currentVoiceGender = initialGender
         speakingChangedCallback = onSpeakingChanged
         speechDoneCallback = onSpeechDone
+        ttsInitFailedCallback = onTtsInitFailed
         runCatching { tts?.shutdown() }
         ttsReady = false
+        ttsInitFailed = false
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val res = tts?.setLanguage(Locale.US)
@@ -67,6 +107,7 @@ class VoiceAssistantEngine(private val context: Context) {
                     tts?.setLanguage(Locale.UK)
                 }
                 ttsReady = true
+                ttsInitFailed = false
                 applyVoiceProfile(currentVoiceGender)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -74,6 +115,8 @@ class VoiceAssistantEngine(private val context: Context) {
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        abandonTransientAudioFocus()
+                        resumeAmbientAfterTtsIfNeeded()
                         mainHandler.post {
                             speakingChangedCallback?.invoke(false)
                             speechDoneCallback?.invoke()
@@ -82,6 +125,14 @@ class VoiceAssistantEngine(private val context: Context) {
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        abandonTransientAudioFocus()
+                        resumeAmbientAfterTtsIfNeeded()
+                        mainHandler.post { speakingChangedCallback?.invoke(false) }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        abandonTransientAudioFocus()
+                        resumeAmbientAfterTtsIfNeeded()
                         mainHandler.post { speakingChangedCallback?.invoke(false) }
                     }
                 })
@@ -89,7 +140,21 @@ class VoiceAssistantEngine(private val context: Context) {
                     pendingSpeakText = null
                     speak(queued)
                 }
+            } else {
+                ttsReady = false
+                ttsInitFailed = true
+                pendingSpeakText = null
+                mainHandler.post {
+                    ttsInitFailedCallback?.invoke("Text-to-Speech unavailable on this device — voice output disabled.")
+                }
             }
+        }
+    }
+
+    private fun resumeAmbientAfterTtsIfNeeded() {
+        if (ambientPausedForTts) {
+            ambientPausedForTts = false
+            startAmbientChord(lastAmbientChords, lastAmbientBpm)
         }
     }
 
@@ -135,12 +200,15 @@ class VoiceAssistantEngine(private val context: Context) {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build()
                 }.getOrNull() ?: continue
-                runCatching {
-                    track.write(buf, 0, buf.size)
-                    track.play()
+                try {
+                    runCatching {
+                        track.write(buf, 0, buf.size)
+                        track.play()
+                    }
                     delay(durationMs.toLong() + 15L)
-                    track.stop()
-                    track.release()
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
                 }
             }
         }
@@ -194,14 +262,19 @@ class VoiceAssistantEngine(private val context: Context) {
             .replace(Regex("[*_`#•]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || ttsInitFailed) return
         if (!ttsReady) {
             pendingSpeakText = clean
             if (tts == null) {
-                initTts(currentVoiceGender, speakingChangedCallback ?: {}, speechDoneCallback)
+                initTts(currentVoiceGender, speakingChangedCallback ?: {}, speechDoneCallback, ttsInitFailedCallback)
             }
             return
         }
+        if (ambientJob?.isActive == true) {
+            ambientPausedForTts = true
+            stopAmbientTone()
+        }
+        requestTransientAudioFocus()
         runCatching {
             tts?.speak(clean.take(900), TextToSpeech.QUEUE_FLUSH, null, "shamia_${System.currentTimeMillis()}")
         }
@@ -210,6 +283,8 @@ class VoiceAssistantEngine(private val context: Context) {
     fun stopSpeaking() {
         pendingSpeakText = null
         runCatching { tts?.stop() }
+        abandonTransientAudioFocus()
+        resumeAmbientAfterTtsIfNeeded()
         mainHandler.post { speakingChangedCallback?.invoke(false) }
     }
 
@@ -309,6 +384,8 @@ class VoiceAssistantEngine(private val context: Context) {
     fun startAmbientChord(chordFreqs: List<Double>, bpm: Int = 64) {
         stopAmbientTone()
         val freqs = if (chordFreqs.isNotEmpty()) chordFreqs else listOf(146.83, 220.0, 261.63, 329.63)
+        lastAmbientChords = freqs
+        lastAmbientBpm = bpm
         val beatMs = (60_000L / bpm.coerceIn(45, 110))
         ambientJob = audioScope.launch {
             val sampleRate = 22050
@@ -340,31 +417,32 @@ class VoiceAssistantEngine(private val context: Context) {
                     .build()
             }.getOrNull() ?: return@launch
 
-            runCatching { track.play() }
-            var sampleOffset = 0L
-            var step = 0
-            while (isActive) {
-                val activeArp = freqs[step % freqs.size]
-                val root = freqs.first()
-                val fifth = freqs.getOrElse(1) { root * 1.5 }
-                val vol = ambientVolume * 2200.0
-                for (i in 0 until chunkSamples) {
-                    val t = (sampleOffset + i).toDouble() / sampleRate
-                    val pad = 0.45 * sin(2.0 * PI * root * t) +
-                        0.30 * sin(2.0 * PI * fifth * t) +
-                        0.25 * sin(2.0 * PI * activeArp * t)
-                    val shimmer = 0.85 + 0.15 * sin(2.0 * PI * 0.25 * t)
-                    buffer[i] = (pad * shimmer * vol).toInt().coerceIn(-32767, 32767).toShort()
+            try {
+                runCatching { track.play() }
+                var sampleOffset = 0L
+                var step = 0
+                while (isActive) {
+                    val activeArp = freqs[step % freqs.size]
+                    val root = freqs.first()
+                    val fifth = freqs.getOrElse(1) { root * 1.5 }
+                    val vol = ambientVolume * 2200.0
+                    for (i in 0 until chunkSamples) {
+                        val t = (sampleOffset + i).toDouble() / sampleRate
+                        val pad = 0.45 * sin(2.0 * PI * root * t) +
+                            0.30 * sin(2.0 * PI * fifth * t) +
+                            0.25 * sin(2.0 * PI * activeArp * t)
+                        val shimmer = 0.85 + 0.15 * sin(2.0 * PI * 0.25 * t)
+                        buffer[i] = (pad * shimmer * vol).toInt().coerceIn(-32767, 32767).toShort()
+                    }
+                    sampleOffset += chunkSamples
+                    step += 1
+                    runCatching { track.write(buffer, 0, buffer.size) }
+                    if (!isActive) break
+                    delay((beatMs / 4L).coerceAtLeast(25L))
                 }
-                sampleOffset += chunkSamples
-                step += 1
-                runCatching { track.write(buffer, 0, buffer.size) }
-                if (!isActive) break
-                delay((beatMs / 4L).coerceAtLeast(25L))
-            }
-            runCatching {
-                track.stop()
-                track.release()
+            } finally {
+                runCatching { track.stop() }
+                runCatching { track.release() }
             }
         }
     }
@@ -404,22 +482,32 @@ class VoiceAssistantEngine(private val context: Context) {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build()
                 }.getOrNull() ?: continue
-                runCatching {
-                    track.write(buf, 0, buf.size)
-                    track.play()
+                try {
+                    runCatching {
+                        track.write(buf, 0, buf.size)
+                        track.play()
+                    }
                     delay(320)
-                    track.stop()
-                    track.release()
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
                 }
             }
         }
     }
 
     fun release() {
+        ambientPausedForTts = false
         stopAmbientTone()
+        abandonTransientAudioFocus()
         audioScope.cancel()
-        mainHandler.post { speechRecognizer?.destroy() }
-        tts?.stop()
-        tts?.shutdown()
+        val sr = speechRecognizer
+        speechRecognizer = null
+        mainHandler.post { runCatching { sr?.destroy() } }
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
+        ttsReady = false
+        pendingSpeakText = null
     }
 }

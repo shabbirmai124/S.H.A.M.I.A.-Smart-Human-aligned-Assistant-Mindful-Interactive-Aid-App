@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 820" width="420" height="820" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="420" height="820" rx="28" fill="#06090F" stroke="#2E4057" stroke-width="2"/>
+  <!-- Status bar -->
+  <text x="28" y="28" fill="#A8B8CC" font-size="11" font-family="monospace">09:41 · DARK-ONLY v1</text>
+  <text x="392" y="28" fill="#34D399" font-size="11" font-family="monospace" text-anchor="end">OFFLINE</text>
+  <!-- Top Bar -->
+  <rect x="12" y="42" width="396" height="52" rx="12" fill="#0E1520" stroke="#2E4057" stroke-width="1"/>
+  <text x="28" y="74" fill="#F1F5F9" font-size="19" font-weight="700">S.H.A.M.I.A.</text>
+  <rect x="242" y="52" width="36" height="32" rx="8" fill="#162030" stroke="#2E4057"/>
+  <text x="260" y="72" fill="#A8B8CC" font-size="12" text-anchor="middle">VOX</text>
+  <rect x="284" y="52" width="36" height="32" rx="8" fill="#162030" stroke="#38BDF8"/>
+  <text x="302" y="72" fill="#7DD3FC" font-size="12" text-anchor="middle">TTS</text>
+  <rect x="326" y="52" width="36" height="32" rx="8" fill="#162030" stroke="#2E4057"/>
+  <text x="344" y="72" fill="#7DD3FC" font-size="12" text-anchor="middle">ID</text>
+  <rect x="368" y="52" width="32" height="32" rx="8" fill="#162030" stroke="#2E4057"/>
+  <text x="384" y="73" fill="#A8B8CC" font-size="16" text-anchor="middle">+</text>
+
+  <!-- Core + Model Header Card -->
+  <rect x="12" y="104" width="396" height="156" rx="14" fill="#0E1520" stroke="#2E4057" stroke-width="1"/>
+  <!-- Dial -->
+  <circle cx="58" cy="148" r="32" fill="#06090F" stroke="#38BDF8" stroke-width="2"/>
+  <circle cx="58" cy="148" r="24" fill="#0C2D48" stroke="#A78BFA" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <circle cx="58" cy="148" r="10" fill="#7DD3FC"/>
+  <text x="102" y="142" fill="#F1F5F9" font-size="13" font-weight="600">Generating...</text>
+  <text x="102" y="160" fill="#A8B8CC" font-size="11" font-family="monospace">Tap dial to stop</text>
+  <!-- Model Pill -->
+  <rect x="226" y="128" width="168" height="38" rx="10" fill="#162030" stroke="#34D399"/>
+  <text x="240" y="146" fill="#F1F5F9" font-size="12" font-weight="600">Qwen 2.5 1.5B</text>
+  <text x="240" y="159" fill="#34D399" font-size="10" font-family="monospace">HOT IN RAM · GPU</text>
+  <!-- Telemetry Strip -->
+  <rect x="24" y="186" width="372" height="24" rx="6" fill="#162030" stroke="#2E4057"/>
+  <text x="32" y="202" fill="#A8B8CC" font-size="10" font-family="monospace">qwen25-1.5b-edge · 1.5GB · 2840MB free</text>
+  <rect x="294" y="190" width="46" height="16" rx="4" fill="#0E1520" stroke="#FBBF24"/>
+  <text x="317" y="202" fill="#FBBF24" font-size="9" font-family="monospace" text-anchor="middle">MED</text>
+  <rect x="344" y="190" width="48" height="16" rx="4" fill="#0E1520" stroke="#34D399"/>
+  <text x="368" y="202" fill="#34D399" font-size="9" font-family="monospace" text-anchor="middle">OFFLINE</text>
+  <!-- Quick Chips -->
+  <rect x="24" y="220" width="94" height="28" rx="10" fill="#162030" stroke="#2E4057"/>
+  <text x="71" y="238" fill="#F1F5F9" font-size="11" text-anchor="middle">Status Report</text>
+  <rect x="126" y="220" width="110" height="28" rx="10" fill="#162030" stroke="#2E4057"/>
+  <text x="181" y="238" fill="#F1F5F9" font-size="11" text-anchor="middle">Practice English</text>
+  <rect x="244" y="220" width="76" height="28" rx="10" fill="#162030" stroke="#2E4057"/>
+  <text x="282" y="238" fill="#F1F5F9" font-size="11" text-anchor="middle">Set Alarm</text>
+  <rect x="328" y="220" width="68" height="28" rx="10" fill="#162030" stroke="#2E4057"/>
+  <text x="362" y="238" fill="#F1F5F9" font-size="11" text-anchor="middle">Calc</text>
+
+  <!-- User Bubble -->
+  <rect x="108" y="282" width="296" height="58" rx="16" fill="#0C2D48" stroke="#38BDF8"/>
+  <text x="388" y="276" fill="#38BDF8" font-size="10" font-family="monospace" text-anchor="end">YOU · 09:40</text>
+  <text x="126" y="308" fill="#F1F5F9" font-size="14">Calculate (42 + 18) * 3 and remind me</text>
+  <text x="126" y="328" fill="#F1F5F9" font-size="14">to review OS paging tonight.</text>
+
+  <!-- Assistant Bubble -->
+  <text x="20" y="362" fill="#38BDF8" font-size="11" font-family="monospace" font-weight="700">S.H.A.M.I.A. · 09:40 · Qwen 2.5 1.5B</text>
+  <rect x="16" y="370" width="380" height="244" rx="16" fill="#162030" stroke="#2E4057"/>
+  <text x="32" y="400" fill="#F1F5F9" font-size="15">Result: (42 + 18) * 3 = 180.</text>
+  <text x="32" y="424" fill="#F1F5F9" font-size="15">I saved "review OS paging tonight"</text>
+  <text x="32" y="448" fill="#F1F5F9" font-size="15">to your local SQLite Memory store.</text>
+  <!-- Telemetry Badges -->
+  <rect x="32" y="468" width="84" height="24" rx="6" fill="#0E1520" stroke="#2E4057"/>
+  <text x="74" y="484" fill="#7DD3FC" font-size="10" font-family="monospace" text-anchor="middle">14.2 tok/s</text>
+  <rect x="124" y="468" width="66" height="24" rx="6" fill="#0E1520" stroke="#2E4057"/>
+  <text x="157" y="484" fill="#A8B8CC" font-size="10" font-family="monospace" text-anchor="middle">1120 ms</text>
+  <rect x="198" y="468" width="84" height="24" rx="6" fill="#0E1520" stroke="#FBBF24"/>
+  <text x="240" y="484" fill="#FBBF24" font-size="10" font-family="monospace" text-anchor="middle">PWR: MED</text>
+  <!-- Collapsed Show Plan -->
+  <rect x="32" y="504" width="348" height="36" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="46" y="526" fill="#7DD3FC" font-size="11" font-family="monospace" font-weight="600">Show plan (2/5 tools)</text>
+  <text x="364" y="526" fill="#7DD3FC" font-size="14" text-anchor="end">▾</text>
+  <!-- Honest Notice Example -->
+  <rect x="32" y="552" width="348" height="44" rx="8" fill="#1F2C40" stroke="#FBBF24"/>
+  <text x="46" y="571" fill="#FBBF24" font-size="10" font-family="monospace">Note: When Offline Core runs, card shows:</text>
+  <text x="46" y="586" fill="#FBBF24" font-size="10" font-family="monospace">"Offline Core — not a language model."</text>
+
+  <!-- Composer -->
+  <rect x="12" y="674" width="396" height="68" rx="14" fill="#0E1520" stroke="#2E4057"/>
+  <rect x="24" y="684" width="48" height="48" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="48" y="713" fill="#38BDF8" font-size="13" font-family="monospace" text-anchor="middle">MIC</text>
+  <rect x="80" y="684" width="48" height="48" rx="12" fill="#162030" stroke="#2E4057"/>
+  <text x="104" y="713" fill="#A8B8CC" font-size="12" font-family="monospace" text-anchor="middle">WEB</text>
+  <rect x="136" y="684" width="204" height="48" rx="12" fill="#162030" stroke="#38BDF8"/>
+  <text x="150" y="713" fill="#A8B8CC" font-size="13">Draft survives process kill...</text>
+  <!-- Red Stop Button -->
+  <rect x="348" y="684" width="48" height="48" rx="12" fill="#3D161C" stroke="#F87171" stroke-width="1.5"/>
+  <rect x="364" y="700" width="16" height="16" rx="3" fill="#F87171"/>
+
+  <!-- Bottom Navigation Bar (5 Tabs) -->
+  <rect x="12" y="750" width="396" height="58" rx="16" fill="#0E1520" stroke="#2E4057"/>
+  <text x="52" y="782" fill="#38BDF8" font-size="11" font-weight="700" text-anchor="middle">HUD</text>
+  <rect x="32" y="756" width="40" height="4" rx="2" fill="#38BDF8"/>
+  <text x="131" y="782" fill="#A8B8CC" font-size="11" text-anchor="middle">Tasks (3)</text>
+  <text x="210" y="782" fill="#A8B8CC" font-size="11" text-anchor="middle">Phone</text>
+  <text x="289" y="782" fill="#A8B8CC" font-size="11" text-anchor="middle">Models</text>
+  <text x="368" y="782" fill="#A8B8CC" font-size="11" text-anchor="middle">Vault</text>
+</svg>

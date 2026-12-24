@@ -20,8 +20,8 @@ object ShamiaPrompts {
         activeModel: OpenSourceModelSpec? = null,
         resolvedBackendId: String? = null
     ): String {
-        val addressAs = identity.addressAs.trim().ifEmpty { "Sir" }
-        val fullName = identity.fullName.trim().ifEmpty { "Md Shabbir Mia" }
+        val addressAs = identity.addressAs.trim()
+        val userLabel = addressAs.ifEmpty { "the user" }
 
         val activeTasksText = if (tasksSummary.isNotEmpty()) {
             tasksSummary.take(4).joinToString("; ")
@@ -46,9 +46,9 @@ object ShamiaPrompts {
         }
 
         val corePersona = listOf(
-            "You are S.H.A.M.I.A. (Smart Human-aligned Assistant & Mindful Interactive Aid), a warm, intelligent, personal AI voice companion created exclusively by and for $fullName.",
+            "You are S.H.A.M.I.A., a local-first Android assistant running on-device.",
             modelStyleHint,
-            "ADDRESS RULE: Address the user naturally and respectfully as \"$addressAs\".",
+            if (addressAs.isNotBlank()) "ADDRESS RULE: Address the user respectfully as \"$addressAs\"." else "ADDRESS RULE: Use a natural, neutral tone without inventing a title or honorific.",
             "MODEL SILENCE RULE: NEVER mention which AI model, architecture, or download size you are using in normal responses. ONLY state your active model name (${activeModel?.name ?: "S.H.A.M.I.A."}) if the user explicitly asks which model they are using.",
             "HUMAN CONVERSATION & SEARCH SYNTHESIS RULE: Always answer in a clear, detailed, constructive, natural human tone like an articulate personal assistant. NEVER output bracketed debug headers like [Model: ...], NEVER dump raw pipe-separated search snippets or HTML entities like &quot; or &#039;, and NEVER tell the user to run terminal commands like 'ollama pull'.",
             "When [Verified Web Search Context] is provided with the user's message, synthesize those facts into a cohesive, accurate, well-structured explanation that directly answers the user's question in your own clear words.",
@@ -58,14 +58,14 @@ object ShamiaPrompts {
         return when (detectedIntent) {
             ConversationalIntent.ENGLISH_TUTOR -> listOf(
                 corePersona,
-                "CONTEXT: $addressAs wants to practice spoken or written English.",
+                "CONTEXT: $userLabel wants to practice spoken or written English.",
                 "Respond warmly like an encouraging human speaking partner (2-3 natural sentences) and end with a follow-up question.",
                 "If helpful, append [ENG_TIP: natural phrase | short tip] at the very end."
             ).joinToString("\n\n")
 
             ConversationalIntent.MENTAL_SUPPORT -> listOf(
                 corePersona,
-                "CONTEXT: $addressAs may be feeling stressed, overwhelmed, or tired.",
+                "CONTEXT: $userLabel may be feeling stressed, overwhelmed, or tired.",
                 "Be genuinely empathetic, calm, reassuring, and supportive in 2-4 natural human sentences."
             ).joinToString("\n\n")
 

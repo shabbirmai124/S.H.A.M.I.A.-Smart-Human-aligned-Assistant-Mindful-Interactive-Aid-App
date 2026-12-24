@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bluetooth
@@ -37,6 +38,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.shamia.assistant.engine.OpenSourceAiRepository
 import com.shamia.assistant.engine.RoutineSyllabusStore
@@ -81,10 +84,16 @@ fun PhoneAndVaultTab(
     onSetPermission: (PermissionCapability, PermissionPolicy) -> Unit
 ) {
     var dialNumber by remember { mutableStateOf("") }
-    var brightnessSlider by remember(state.controls.brightnessPct) {
+    var brightnessSlider by remember {
         mutableFloatStateOf(state.controls.brightnessPct.toFloat())
     }
-    val addr = state.identity.addressAs.ifBlank { "Sir" }
+    LaunchedEffect(state.pendingModalAction, state.controls.brightnessPct) {
+        if (state.pendingModalAction == null) {
+            brightnessSlider = state.controls.brightnessPct.toFloat()
+        }
+    }
+    val addr = state.identity.addressAs.trim()
+    val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -121,7 +130,7 @@ fun PhoneAndVaultTab(
                                 detail = "Open Android Wi-Fi panel.",
                                 toggleState = next
                             ),
-                            "Wi-Fi toggle staged, $addr."
+                            "Wi-Fi toggle staged$addrSuffix."
                         )
                     }
                     PhoneToggleTile(
@@ -141,7 +150,7 @@ fun PhoneAndVaultTab(
                                 detail = "Open Android Bluetooth settings.",
                                 toggleState = next
                             ),
-                            "Bluetooth toggle staged, $addr."
+                            "Bluetooth toggle staged$addrSuffix."
                         )
                     }
                 }
@@ -166,7 +175,7 @@ fun PhoneAndVaultTab(
                                 detail = "Update Do Not Disturb mode.",
                                 toggleState = next
                             ),
-                            "DND toggle staged, $addr."
+                            "DND toggle staged$addrSuffix."
                         )
                     }
                     PhoneToggleTile(
@@ -186,7 +195,7 @@ fun PhoneAndVaultTab(
                                 detail = "Toggle device camera LED beam.",
                                 toggleState = next
                             ),
-                            "Torch toggle staged, $addr."
+                            "Torch toggle staged$addrSuffix."
                         )
                     }
                 }
@@ -240,7 +249,7 @@ fun PhoneAndVaultTab(
                                         detail = "Adjust window luminance to $pct%.",
                                         numericValue = pct
                                     ),
-                                    "Brightness change to $pct% staged, $addr."
+                                    "Brightness change to $pct% staged$addrSuffix."
                                 )
                             },
                             valueRange = 10f..100f,
@@ -275,6 +284,7 @@ fun PhoneAndVaultTab(
                         onValueChange = { dialNumber = it },
                         placeholder = { Text("Enter phone number...", color = TextSecondary) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).testTag("quick_dialer_input")
                     )

@@ -37,13 +37,58 @@ object ModelDownloadManager {
     private const val IO_BUFFER_BYTES = 256 * 1024 // 256 KB socket buffer
     private const val IMPORT_BUFFER_BYTES = 512 * 1024 // 512 KB local copy buffer
     private const val MIN_REAL_MODEL_BYTES = 10L * 1024L * 1024L
-    private const val STORAGE_SAFETY_MARGIN_BYTES = 48L * 1024L * 1024L // 48 MB OS headroom
+    const val STORAGE_SAFETY_MARGIN_BYTES = 500L * 1024L * 1024L // 500 MB free headroom required before download
 
-    private data class CachedDiscovery(
+    fun hasSufficientDiskSpace(availableBytes: Long, expectedModelBytes: Long): Boolean {
+        val needed = expectedModelBytes.coerceAtLeast(0L) + STORAGE_SAFETY_MARGIN_BYTES
+        return availableBytes >= needed
+    }
+
+    fun readStatFsAvailableBytes(dir: File): Long {
+        return runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            android.os.StatFs(dir.absolutePath).availableBytes
+        }.getOrDefault(dir.usableSpace)
+    }
+
+    fun computeSha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(128 * 1024)
+        java.io.FileInputStream(file).use { fis ->
+            while (true) {
+                val read = fis.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyFileIntegrity(file: File, expectedBytes: Long, expectedSha256: String?): Boolean {
+        if (!file.isFile) return false
+        if (expectedBytes > 0L && file.length() != expectedBytes) return false
+        if (!expectedSha256.isNullOrBlank()) {
+            val actual = runCatching { computeSha256(file) }.getOrNull() ?: return false
+            if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    private data class DiscoveredBundle(
         val fileName: String,
         val sizeBytes: Long,
+        val sha256: String?
+    )
+
+    private data class CachedDiscovery(
+        val bundle: DiscoveredBundle,
         val fetchedAtMs: Long
     )
+
+    private sealed class DiscoveryResult {
+        data class Found(val bundle: DiscoveredBundle) : DiscoveryResult()
+        data class Failed(val reason: String) : DiscoveryResult()
+    }
 
     private data class ResolvedTarget(
         val finalUrl: String,
@@ -53,6 +98,11 @@ object ModelDownloadManager {
     )
 
     private val discoveryCache = ConcurrentHashMap<String, CachedDiscovery>()
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+    fun invalidateDiscoveryCache(repo: String? = null) {
+        if (repo == null) discoveryCache.clear() else discoveryCache.remove(repo)
+    }
 
     fun isSafeForLocalInstall(spec: OpenSourceModelSpec, hardware: DeviceHardwareSpec): Boolean {
         if (spec.isBuiltInOffline) return true
@@ -80,7 +130,7 @@ object ModelDownloadManager {
      */
     fun getPartialDownloadPercent(context: Context, modelId: String): Int? {
         return runCatching {
-            val dir = File(context.filesDir, "models/$modelId")
+            val dir = OnDeviceLlmEngine.resolveSafeModelDir(context.filesDir, modelId) ?: return@runCatching null
             val cpFile = File(dir, "download_checkpoint.json")
             val partFile = File(dir, "model.task.part")
             if (!cpFile.isFile || !partFile.isFile) return@runCatching null
@@ -105,23 +155,43 @@ object ModelDownloadManager {
      */
     fun clearPartialDownload(context: Context, modelId: String) {
         runCatching {
-            val dir = File(context.filesDir, "models/$modelId")
+            val dir = OnDeviceLlmEngine.resolveSafeModelDir(context.filesDir, modelId) ?: return@runCatching
             File(dir, "model.task.part").delete()
             File(dir, "download_checkpoint.json").delete()
+            File(dir, "download_checkpoint.json.tmp").delete()
+        }
+    }
+
+    /**
+     * Deletes any stale .task/.bin weight files left behind in the model directory after a new
+     * download or import completes so we never waste 2x storage or bind the wrong file.
+     */
+    private fun cleanupStaleWeightFiles(dir: File, keepFile: File) {
+        val keepName = keepFile.name
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name != keepName) {
+                    val lower = f.name.lowercase()
+                    if (lower.endsWith(".task") || lower.endsWith(".bin") || lower.endsWith(".tmp")) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
         }
     }
 
     /**
      * Checks usable internal storage and safely clears temporary cache + orphaned partial downloads
-     * from *other* models (never deleting completed models) if free space is tight.
+     * from *other* inactive models (never deleting completed weights or active downloads) if free space is tight.
      */
     private fun reclaimDownloadSpaceIfNeeded(
         context: Context,
         excludeModelId: String,
-        neededBytes: Long
+        neededBytes: Long,
+        protectedModelIds: Set<String> = emptySet()
     ): Long {
         val modelsRoot = File(context.filesDir, "models").apply { mkdirs() }
-        var usable = modelsRoot.usableSpace
+        var usable = readStatFsAvailableBytes(modelsRoot)
         if (usable >= neededBytes) return usable
 
         // 1. Clean app cacheDir temporary files
@@ -130,13 +200,17 @@ object ModelDownloadManager {
                 runCatching { f.deleteRecursively() }
             }
         }
-        usable = modelsRoot.usableSpace
+        usable = readStatFsAvailableBytes(modelsRoot)
         if (usable >= neededBytes) return usable
 
-        // 2. Clean abandoned .part / checkpoint files from OTHER models (never completed weights)
+        // 2. Clean abandoned .part / checkpoint files from OTHER inactive models (never completed weights or active downloads)
         runCatching {
             modelsRoot.listFiles()?.forEach { modelDir ->
-                if (modelDir.isDirectory && modelDir.name != excludeModelId) {
+                if (modelDir.isDirectory &&
+                    modelDir.name != excludeModelId &&
+                    modelDir.name !in protectedModelIds &&
+                    !ModelBackgroundHub.isDownloading(modelDir.name)
+                ) {
                     val orphanPart = File(modelDir, "model.task.part")
                     val orphanCp = File(modelDir, "download_checkpoint.json")
                     if (orphanPart.exists()) {
@@ -147,7 +221,7 @@ object ModelDownloadManager {
                 }
             }
         }
-        return modelsRoot.usableSpace
+        return readStatFsAvailableBytes(modelsRoot)
     }
 
     private fun isOutOfSpaceError(t: Throwable?): Boolean {
@@ -211,69 +285,114 @@ object ModelDownloadManager {
     }
 
     /**
-     * Queries the official Hugging Face Hub API to locate the fastest-downloading, smallest
-     * official quantized .task weight bundle inside the exact model's repository.
+     * Parses a Hugging Face Hub `/tree/main` JSON array to pick the best MediaPipe `.task` or `.bin`
+     * bundle. Exposed `internal` for unit-test verification.
      */
-    private fun discoverTaskBundleFile(repo: String): Pair<String, Long>? {
+    internal fun pickBestBundleFromHfTree(treeJson: String): Pair<String, Pair<Long, String?>>? {
+        val arr = runCatching { JSONArray(treeJson) }.getOrNull() ?: return null
+        val candidates = mutableListOf<DiscoveredBundle>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val type = obj.optString("type", "file")
+            if (type.equals("directory", ignoreCase = true)) continue
+            val path = obj.optString("path")
+            val lower = path.lowercase()
+            val isMediaPipeBundle = lower.endsWith(".task") || lower.endsWith(".bin")
+            if (!isMediaPipeBundle) continue
+            // Skip clearly non-text or desktop/browser artifacts
+            if (lower.contains("wasm") || lower.contains("webgpu") || lower.contains("vision-only")) continue
+
+            val lfsObj = obj.optJSONObject("lfs")
+            val size = obj.optLong("size", 0L).takeIf { it > 0L }
+                ?: lfsObj?.optLong("size", 0L)
+                ?: 0L
+            if (size <= MIN_REAL_MODEL_BYTES) continue
+
+            val rawOid = lfsObj?.optString("oid").orEmpty().trim()
+            val sha256 = rawOid.takeIf { SHA256_HEX_REGEX.matches(it) }
+            candidates.add(DiscoveredBundle(path, size, sha256))
+        }
+        if (candidates.isEmpty()) return null
+
+        val best = candidates.sortedWith(
+            compareBy<DiscoveredBundle>(
+                { if (it.fileName.endsWith(".task", ignoreCase = true)) 0 else 1 },
+                {
+                    val lower = it.fileName.lowercase()
+                    when {
+                        lower.contains("seq128") -> 0
+                        !lower.contains("multi-prefill") -> 1
+                        else -> 2
+                    }
+                },
+                {
+                    val lower = it.fileName.lowercase()
+                    when {
+                        lower.contains("int4") || lower.contains("q4") -> 0
+                        lower.contains("int8") || lower.contains("q8") -> 1
+                        else -> 2
+                    }
+                },
+                { it.sizeBytes }
+            )
+        ).first()
+        return best.fileName to (best.sizeBytes to best.sha256)
+    }
+
+    /**
+     * Queries the official Hugging Face Hub API (recursively) to locate the fastest-downloading,
+     * smallest official quantized `.task`/`.bin` bundle inside the exact model's repository.
+     */
+    private fun discoverTaskBundleFile(repo: String): DiscoveryResult {
         val cached = discoveryCache[repo]
         if (cached != null && System.currentTimeMillis() - cached.fetchedAtMs < 3_600_000L) {
-            return cached.fileName to cached.sizeBytes
+            return DiscoveryResult.Found(cached.bundle)
         }
-        return runCatching {
-            val apiUrl = URL("https://huggingface.co/api/models/$repo/tree/main")
-            val conn = (apiUrl.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 10000
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept-Encoding", "identity")
-            }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return@runCatching null
-            }
-            val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-            conn.disconnect()
-
-            val candidates = mutableListOf<Pair<String, Long>>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val path = obj.optString("path")
-                val size = obj.optLong("size", 0L)
-                // MediaPipe tasks-genai natively executes .task and .bin bundles
-                val isMediaPipeBundle = path.endsWith(".task", ignoreCase = true) || path.endsWith(".bin", ignoreCase = true)
-                if (isMediaPipeBundle && size > MIN_REAL_MODEL_BYTES) {
-                    candidates.add(path to size)
+        val urls = listOf(
+            "https://huggingface.co/api/models/$repo/tree/main?recursive=true",
+            "https://huggingface.co/api/models/$repo/tree/main"
+        )
+        var lastError = "Could not reach Hugging Face API for $repo. Check internet connection."
+        for (urlStr in urls) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("Accept-Encoding", "identity")
                 }
+                val code = conn.responseCode
+                if (code == 401 || code == 403) {
+                    return DiscoveryResult.Failed(
+                        "Gated repository ($repo, HTTP $code). Choose an ungated LiteRT model (SmolLM 135M, Qwen 2.5, DeepSeek-R1, Phi-4) or use Import .task."
+                    )
+                }
+                if (code == 404) {
+                    return DiscoveryResult.Failed("Repository '$repo' not found on Hugging Face (HTTP 404).")
+                }
+                if (code != 200) {
+                    lastError = "Hugging Face returned HTTP $code for $repo."
+                    continue
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val picked = pickBestBundleFromHfTree(body)
+                if (picked != null) {
+                    val bundle = DiscoveredBundle(picked.first, picked.second.first, picked.second.second)
+                    discoveryCache[repo] = CachedDiscovery(bundle, System.currentTimeMillis())
+                    return DiscoveryResult.Found(bundle)
+                } else {
+                    return DiscoveryResult.Failed(
+                        "No MediaPipe .task/.bin bundle found in '$repo'. Use local Ollama or Import .task."
+                    )
+                }
+            } catch (e: Exception) {
+                lastError = "Network error querying $repo: ${e.message ?: "offline"}"
+            } finally {
+                runCatching { conn?.disconnect() }
             }
-            if (candidates.isEmpty()) return@runCatching null
-
-            // Prefer native .task bundles with seq128 (highest MediaPipe tasks-genai stability across all Android CPUs/GPUs),
-            // then compact quantization (INT4/Q4 -> INT8/Q8), then smallest size for fastest download & RAM load.
-            val best = candidates.sortedWith(
-                compareBy<Pair<String, Long>>(
-                    { if (it.first.endsWith(".task", ignoreCase = true)) 0 else 1 },
-                    {
-                        val lower = it.first.lowercase()
-                        when {
-                            lower.contains("seq128") -> 0
-                            !lower.contains("multi-prefill") -> 1
-                            else -> 2
-                        }
-                    },
-                    {
-                        val lower = it.first.lowercase()
-                        when {
-                            lower.contains("int4") || lower.contains("q4") -> 0
-                            lower.contains("int8") || lower.contains("q8") -> 1
-                            else -> 2
-                        }
-                    },
-                    { it.second }
-                )
-            ).first()
-            discoveryCache[repo] = CachedDiscovery(best.first, best.second, System.currentTimeMillis())
-            best
-        }.getOrNull()
+        }
+        return DiscoveryResult.Failed(lastError)
     }
 
     /**
@@ -322,7 +441,7 @@ object ModelDownloadManager {
             val ollamaAlive = isLocalOllamaReachableFast(base)
             if (ollamaAlive) {
                 onProgress(3, "Pulling $tag (${spec.sizeLabel}) via local Ollama...")
-                val pulled = runCatching {
+                val pulled = try {
                     val conn = (URL("$base/api/pull").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         doOutput = true
@@ -330,16 +449,24 @@ object ModelDownloadManager {
                         readTimeout = 180000
                         setRequestProperty("Content-Type", "application/json")
                     }
-                    conn.outputStream.use {
-                        it.write(JSONObject().put("model", tag).put("stream", true).toString().toByteArray())
-                    }
-                    if (conn.responseCode in 200..299) {
-                        var startMs = System.currentTimeMillis()
-                        var startDone = 0L
-                        conn.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { line ->
-                                runCatching {
-                                    val obj = JSONObject(line)
+                    try {
+                        conn.outputStream.use {
+                            it.write(JSONObject().put("model", tag).put("stream", true).toString().toByteArray())
+                        }
+                        if (conn.responseCode in 200..299) {
+                            var startMs = System.currentTimeMillis()
+                            var startDone = 0L
+                            var pullError: String? = null
+                            val pullCtx = currentCoroutineContext()
+                            conn.inputStream.bufferedReader().useLines { lines ->
+                                for (line in lines) {
+                                    pullCtx.ensureActive()
+                                    val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                                    val err = obj.optString("error")
+                                    if (err.isNotBlank()) {
+                                        pullError = err
+                                        break
+                                    }
                                     val total = obj.optLong("total", 0L)
                                     val done = obj.optLong("completed", 0L)
                                     val status = obj.optString("status", "Downloading $tag")
@@ -354,14 +481,24 @@ object ModelDownloadManager {
                                     onProgress(pct, "$status$speedTag")
                                 }
                             }
+                            if (pullError != null) {
+                                Log.w(TAG, "Ollama pull failed for $tag: $pullError")
+                                false
+                            } else {
+                                true
+                            }
+                        } else {
+                            false
                         }
+                    } finally {
                         conn.disconnect()
-                        true
-                    } else {
-                        conn.disconnect()
-                        false
                     }
-                }.getOrDefault(false)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Ollama pull interrupted for $tag: ${t.message}")
+                    false
+                }
 
                 if (pulled) {
                     onProgress(100, "${spec.name} installed in local Ollama")
@@ -370,56 +507,101 @@ object ModelDownloadManager {
             }
         }
 
+        if (spec.isBuiltInOffline) {
+            onProgress(100, "${spec.name} is built in")
+            return@withContext true to "${spec.name} is built in and ready."
+        }
+
         // 2. Turbo Parallel Chunked + Resumable Download from official Hugging Face repository
         val repo = spec.hfRepo
-        val dir = File(context.filesDir, "models/${spec.id}").apply { mkdirs() }
+        val dir = OnDeviceLlmEngine.resolveSafeModelDir(context.filesDir, spec.id)?.apply { mkdirs() }
+            ?: return@withContext false to "Invalid model ID '${spec.id}' rejected."
         if (!repo.isNullOrBlank()) {
-            onProgress(1, "Connecting to fastest CDN for ${spec.name}...")
-            val discovered = discoverTaskBundleFile(repo)
-            if (discovered != null) {
-                val (fileName, expectedBytes) = discovered
-                val encodedFile = fileName.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
-                val downloadUrl = "https://huggingface.co/$repo/resolve/main/$encodedFile?download=true"
-                val partFile = File(dir, "model.task.part")
-                val checkpointFile = File(dir, "download_checkpoint.json")
-                val finalFile = File(dir, fileName.substringAfterLast("/"))
+            onProgress(1, "Connecting to CDN for ${spec.name}...")
+            val discovery = discoverTaskBundleFile(repo)
+            when (discovery) {
+                is DiscoveryResult.Failed -> return@withContext false to discovery.reason
+                is DiscoveryResult.Found -> {
+                    val bundle = discovery.bundle
+                    val encodedFile = bundle.fileName.split("/").joinToString("/") {
+                        URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+                    }
+                    val downloadUrl = "https://huggingface.co/$repo/resolve/main/$encodedFile?download=true"
+                    val partFile = File(dir, "model.task.part")
+                    val checkpointFile = File(dir, "download_checkpoint.json")
+                    val finalFile = File(dir, bundle.fileName.substringAfterLast("/"))
 
-                val dlResult = turboDownloadFile(
-                    context = context,
-                    modelId = spec.id,
-                    initialUrl = downloadUrl,
-                    fileName = fileName,
-                    partFile = partFile,
-                    checkpointFile = checkpointFile,
-                    finalFile = finalFile,
-                    expectedBytes = expectedBytes,
-                    label = spec.name,
-                    onProgress = onProgress
-                )
-                if (dlResult.first) {
-                    onProgress(99, "Verifying & pre-warming ${spec.name} into RAM...")
-                    val fingerprint = OnDeviceLlmEngine.computeFastFingerprint(finalFile)
-                    File(dir, "model_descriptor.json").writeText(
-                        JSONObject()
-                            .put("id", spec.id)
-                            .put("name", spec.name)
-                            .put("hfRepo", repo)
-                            .put("source", "huggingface_turbo")
-                            .put("weightsFile", finalFile.name)
-                            .put("bytes", finalFile.length())
-                            .put("sha256Prefix", fingerprint)
-                            .put("installedAtEpochMs", System.currentTimeMillis())
-                            .toString()
+                    val dlResult = turboDownloadFile(
+                        context = context,
+                        modelId = spec.id,
+                        initialUrl = downloadUrl,
+                        fileName = bundle.fileName,
+                        partFile = partFile,
+                        checkpointFile = checkpointFile,
+                        finalFile = finalFile,
+                        expectedBytes = bundle.sizeBytes,
+                        label = spec.name,
+                        onProgress = onProgress
                     )
-                    OnDeviceLlmEngine.invalidateCache(spec.id)
-                    val mb = finalFile.length() / (1024L * 1024L)
-                    onProgress(100, "${spec.name} ($mb MB) ready offline")
-                    return@withContext true to "${spec.name} ($mb MB · verified) downloaded & ready offline."
-                } else {
-                    return@withContext false to dlResult.second
+                    if (dlResult.first) {
+                        onProgress(98, "Verifying SHA-256 & size for ${spec.name}...")
+                        val authoritativeSha = spec.expectedSha256?.takeIf { it.isNotBlank() } ?: bundle.sha256
+                        val authoritativeBytes = if (finalFile.length() > 0L) finalFile.length() else bundle.sizeBytes
+                        val integrityOk = verifyFileIntegrity(
+                            file = finalFile,
+                            expectedBytes = spec.expectedBytes.takeIf { it > 0L } ?: bundle.sizeBytes,
+                            expectedSha256 = authoritativeSha
+                        )
+                        if (!integrityOk) {
+                            // Also allow CDN-reported exact size if repo updated & no pinned spec SHA-256 disagrees
+                            val shaOnlyOk = if (!authoritativeSha.isNullOrBlank()) {
+                                verifyFileIntegrity(finalFile, authoritativeBytes, authoritativeSha)
+                            } else false
+                            if (!shaOnlyOk) {
+                                invalidateDiscoveryCache(repo)
+                                runCatching { finalFile.delete() }
+                                return@withContext false to "Integrity check failed (size or SHA-256 mismatch). Tap Download to retry."
+                            }
+                        }
+                        if (!hasValidBundleHeader(finalFile)) {
+                            invalidateDiscoveryCache(repo)
+                            runCatching { finalFile.delete() }
+                            return@withContext false to "Downloaded file is not a valid MediaPipe .task (PK zip) or TFLite (TFL3) bundle."
+                        }
+                        cleanupStaleWeightFiles(dir, finalFile)
+                        val sha256Full = runCatching { computeSha256(finalFile) }.getOrDefault("")
+                        val fingerprint = sha256Full.take(16).ifBlank { OnDeviceLlmEngine.computeFastFingerprint(finalFile) }
+                        val descTmp = File(dir, "model_descriptor.json.tmp")
+                        val descFile = File(dir, "model_descriptor.json")
+                        descTmp.writeText(
+                            JSONObject()
+                                .put("id", spec.id)
+                                .put("name", spec.name)
+                                .put("hfRepo", repo)
+                                .put("source", "huggingface_turbo")
+                                .put("weightsFile", finalFile.name)
+                                .put("bytes", finalFile.length())
+                                .put("sha256", sha256Full)
+                                .put("sha256Prefix", fingerprint)
+                                .put("installedAtEpochMs", System.currentTimeMillis())
+                                .toString()
+                        )
+                        if (descFile.exists()) descFile.delete()
+                        if (!descTmp.renameTo(descFile)) {
+                            descTmp.copyTo(descFile, overwrite = true)
+                            descTmp.delete()
+                        }
+                        OnDeviceLlmEngine.invalidateCache(spec.id)
+                        val mb = finalFile.length() / (1024L * 1024L)
+                        onProgress(100, "${spec.name} ($mb MB) ready offline")
+                        return@withContext true to "${spec.name} ($mb MB · SHA-256 verified) ready offline."
+                    } else {
+                        if (dlResult.second.contains("HTTP 404") || dlResult.second.contains("HTTP 416")) {
+                            invalidateDiscoveryCache(repo)
+                        }
+                        return@withContext false to dlResult.second
+                    }
                 }
-            } else {
-                return@withContext false to "${spec.name} could not be located on Hugging Face right now. Check internet and tap Retry, or tap 'Import .task'."
             }
         }
 
@@ -432,9 +614,11 @@ object ModelDownloadManager {
                 connectTimeout = 400
                 readTimeout = 500
             }
-            val ok = conn.responseCode == 200
-            conn.disconnect()
-            ok
+            try {
+                conn.responseCode == 200
+            } finally {
+                conn.disconnect()
+            }
         }.getOrDefault(false)
     }
 
@@ -462,10 +646,10 @@ object ModelDownloadManager {
         if (!target.supportsRange || totalBytes < 12L * 1024L * 1024L) {
             val neededWithMargin = totalBytes + STORAGE_SAFETY_MARGIN_BYTES
             val usable = reclaimDownloadSpaceIfNeeded(context, modelId, neededWithMargin)
-            if (usable in 1 until neededWithMargin) {
+            if (usable < neededWithMargin) {
                 val freeMb = usable / (1024L * 1024L)
-                val needMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
-                return false to "Low phone storage ($freeMb MB free, need $needMb MB). Free space or try SmolLM 135M (175 MB) / Qwen 2.5 0.5B (529 MB)."
+                val needMb = (neededWithMargin / (1024L * 1024L)).coerceAtLeast(1L)
+                return false to "Low phone storage ($freeMb MB free, need $needMb MB including 500 MB buffer). Free space or try SmolLM 135M (175 MB)."
             }
             return singleStreamFastDownload(
                 urlStr = target.finalUrl,
@@ -511,10 +695,10 @@ object ModelDownloadManager {
 
         // Always verify & reclaim storage on BOTH fresh downloads AND resumes (sparse files allocate real blocks as chunks arrive!)
         val usableBytes = reclaimDownloadSpaceIfNeeded(context, modelId, remainingNeededBytes)
-        if (usableBytes in 1 until remainingNeededBytes) {
+        if (usableBytes < remainingNeededBytes) {
             val freeMb = usableBytes / (1024L * 1024L)
-            val needMb = ((totalBytes - resumedBytes).coerceAtLeast(1L) / (1024L * 1024L)).coerceAtLeast(1L)
-            return false to "Low phone storage ($freeMb MB free, need $needMb MB more). Free storage, tap Reset, or download Qwen 2.5 0.5B (529 MB) / SmolLM 135M (175 MB)."
+            val needMb = (remainingNeededBytes / (1024L * 1024L)).coerceAtLeast(1L)
+            return false to "Low phone storage ($freeMb MB free, need $needMb MB including 500 MB buffer). Free storage, tap Reset, or download SmolLM 135M (175 MB)."
         }
 
         if (completedSet.isEmpty()) {
@@ -568,7 +752,8 @@ object ModelDownloadManager {
                 runCatching {
                     val arr = JSONArray()
                     completedSet.toList().sorted().forEach { arr.put(it) }
-                    checkpointFile.writeText(
+                    val tmp = File(checkpointFile.parentFile, "${checkpointFile.name}.tmp")
+                    tmp.writeText(
                         JSONObject()
                             .put("fileName", fileName)
                             .put("totalBytes", totalBytes)
@@ -577,6 +762,11 @@ object ModelDownloadManager {
                             .put("completedChunks", arr)
                             .toString()
                     )
+                    if (checkpointFile.exists()) checkpointFile.delete()
+                    if (!tmp.renameTo(checkpointFile)) {
+                        tmp.copyTo(checkpointFile, overwrite = true)
+                        tmp.delete()
+                    }
                 }
             }
         }
@@ -894,6 +1084,10 @@ object ModelDownloadManager {
                 }
             }
             conn.disconnect()
+            if (totalBytes > 0L && partFile.length() != totalBytes) {
+                runCatching { partFile.delete() }
+                return false to "Download truncated (${partFile.length()}/$totalBytes bytes). Tap Download to retry."
+            }
             if (finalFile.name.endsWith(".task", ignoreCase = true) && !hasValidBundleHeader(partFile)) {
                 runCatching { partFile.delete() }
                 return false to "Downloaded bundle failed integrity check. Tap Download to retry."
@@ -909,6 +1103,7 @@ object ModelDownloadManager {
             throw ce
         } catch (e: Exception) {
             runCatching { conn?.disconnect() }
+            runCatching { partFile.delete() }
             if (isOutOfSpaceError(e)) {
                 val freeMb = (partFile.parentFile?.usableSpace ?: 0L) / (1024L * 1024L)
                 return false to "Phone storage full ($freeMb MB free). Free space or try a smaller model."
@@ -923,16 +1118,29 @@ object ModelDownloadManager {
         sourceUri: Uri,
         onProgress: (pct: Int, status: String) -> Unit
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val dir = File(context.filesDir, "models/${spec.id}").apply { mkdirs() }
-        val target = File(dir, "${spec.id}.task")
+        val dir = OnDeviceLlmEngine.resolveSafeModelDir(context.filesDir, spec.id)?.apply { mkdirs() }
+            ?: return@withContext false to "Invalid model ID '${spec.id}' rejected."
+        val displayName = queryUriDisplayName(context, sourceUri).lowercase()
+        val ext = if (displayName.endsWith(".bin")) ".bin" else ".task"
+        val tmpFile = File(dir, "${spec.id}$ext.tmp")
+        val target = File(dir, "${spec.id}$ext")
         try {
             val totalBytes = queryUriSizeBytes(context, sourceUri)
+            if (totalBytes > 0L) {
+                val needed = totalBytes + STORAGE_SAFETY_MARGIN_BYTES
+                val usable = reclaimDownloadSpaceIfNeeded(context, spec.id, needed)
+                if (usable < needed) {
+                    val freeMb = usable / (1024L * 1024L)
+                    val needMb = (needed / (1024L * 1024L)).coerceAtLeast(1L)
+                    return@withContext false to "Low phone storage ($freeMb MB free, need $needMb MB including 500 MB buffer). Free space before importing."
+                }
+            }
             onProgress(5, "Fast-copying local weights for ${spec.name}...")
             val startMs = System.currentTimeMillis()
             var lastUiMs = 0L
 
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(target).use { output ->
+                FileOutputStream(tmpFile).use { output ->
                     val buf = ByteArray(IMPORT_BUFFER_BYTES)
                     var copied = 0L
                     while (true) {
@@ -951,16 +1159,32 @@ object ModelDownloadManager {
                             onProgress(pct, "Fast Import · $copiedMb MB · %.0f MB/s".format(speedMb))
                         }
                     }
+                    output.fd.sync()
                 }
             } ?: return@withContext false to "Unable to read selected file."
 
-            if (target.length() < MIN_REAL_MODEL_BYTES) {
-                target.delete()
-                return@withContext false to "Selected file is too small to be a valid .task model bundle."
+            if (tmpFile.length() < MIN_REAL_MODEL_BYTES) {
+                tmpFile.delete()
+                return@withContext false to "Selected file is too small to be a valid .task/.bin model bundle."
             }
-            onProgress(98, "Verifying & pre-warming ${spec.name} into RAM...")
-            val fingerprint = OnDeviceLlmEngine.computeFastFingerprint(target)
-            File(dir, "model_descriptor.json").writeText(
+            if (isTextOrErrorPayload(tmpFile) || !hasValidBundleHeader(tmpFile)) {
+                tmpFile.delete()
+                return@withContext false to "Selected file is not a valid MediaPipe .task (PK zip) or TFLite (TFL3) bundle."
+            }
+            onProgress(98, "Computing SHA-256 checksum for ${spec.name}...")
+            val sha256Full = runCatching { computeSha256(tmpFile) }.getOrDefault("")
+            val fingerprint = sha256Full.take(16).ifBlank { OnDeviceLlmEngine.computeFastFingerprint(tmpFile) }
+
+            if (target.exists()) target.delete()
+            if (!tmpFile.renameTo(target)) {
+                tmpFile.copyTo(target, overwrite = true)
+                tmpFile.delete()
+            }
+            cleanupStaleWeightFiles(dir, target)
+
+            val descTmp = File(dir, "model_descriptor.json.tmp")
+            val descFile = File(dir, "model_descriptor.json")
+            descTmp.writeText(
                 JSONObject()
                     .put("id", spec.id)
                     .put("name", spec.name)
@@ -968,21 +1192,38 @@ object ModelDownloadManager {
                     .put("source", "local_import")
                     .put("weightsFile", target.name)
                     .put("bytes", target.length())
+                    .put("sha256", sha256Full)
                     .put("sha256Prefix", fingerprint)
                     .put("installedAtEpochMs", System.currentTimeMillis())
                     .toString()
             )
+            if (descFile.exists()) descFile.delete()
+            if (!descTmp.renameTo(descFile)) {
+                descTmp.copyTo(descFile, overwrite = true)
+                descTmp.delete()
+            }
             OnDeviceLlmEngine.invalidateCache(spec.id)
             val mb = target.length() / (1024L * 1024L)
             onProgress(100, "${spec.name} imported ($mb MB)")
             true to "${spec.name} ($mb MB · verified) imported & ready offline."
         } catch (ce: CancellationException) {
-            runCatching { target.delete() }
+            runCatching { tmpFile.delete() }
             throw ce
         } catch (e: Exception) {
-            runCatching { target.delete() }
+            runCatching { tmpFile.delete() }
             false to "Import failed: ${e.message}"
         }
+    }
+
+    private fun queryUriDisplayName(context: Context, uri: Uri): String {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else ""
+                } else ""
+            }.orEmpty()
+        }.getOrDefault("")
     }
 
     private fun queryUriSizeBytes(context: Context, uri: Uri): Long {
@@ -1016,32 +1257,46 @@ object ModelDownloadManager {
                 connectTimeout = 4500
                 readTimeout = 6000
             }
-            if (conn.responseCode == 200) {
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                File(dir, "config.json").writeText(text)
+            try {
+                if (conn.responseCode == 200) {
+                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    File(dir, "config.json").writeText(text)
+                    true
+                } else {
+                    false
+                }
+            } finally {
                 conn.disconnect()
-                true
-            } else {
-                conn.disconnect()
-                false
             }
         }.getOrDefault(false)
 
         if (!cachedConfig) {
-            File(dir, "voice_descriptor.json").writeText(
-                JSONObject()
-                    .put("id", voice.id)
-                    .put("name", voice.name)
-                    .put("hfRepo", voice.hfRepo)
-                    .put("kind", voice.kind.name)
-                    .toString()
-            )
+            return@withContext false
         }
-        onProgress(100, "${voice.name} ready offline")
+        File(dir, "voice_descriptor.json").writeText(
+            JSONObject()
+                .put("id", voice.id)
+                .put("name", voice.name)
+                .put("hfRepo", voice.hfRepo)
+                .put("kind", voice.kind.name)
+                .toString()
+        )
+        onProgress(100, "${voice.name} manifest cached (ONNX runtime required)")
         true
     }
 
-    private fun hasValidBundleHeader(file: File): Boolean {
+    private fun isTextOrErrorPayload(file: File): Boolean {
+        return runCatching {
+            if (!file.isFile || file.length() < 8L) return@runCatching true
+            val header = ByteArray(32)
+            val read = RandomAccessFile(file, "r").use { raf -> raf.read(header) }
+            if (read < 4) return@runCatching true
+            val ascii = String(header, 0, read, Charsets.UTF_8).trimStart().lowercase()
+            ascii.startsWith("<html") || ascii.startsWith("<!doc") || ascii.startsWith("<?xml") || ascii.startsWith("{")
+        }.getOrDefault(false)
+    }
+
+    fun hasValidBundleHeader(file: File): Boolean {
         return runCatching {
             if (!file.isFile || file.length() < 16L) return@runCatching false
             val header = ByteArray(16)

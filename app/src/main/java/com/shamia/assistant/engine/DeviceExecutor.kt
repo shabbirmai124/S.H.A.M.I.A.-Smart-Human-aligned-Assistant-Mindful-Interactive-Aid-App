@@ -48,22 +48,50 @@ object DeviceExecutor {
         return fallbackFlashId
     }
 
+    /**
+     * Pure executor-layer permission gate. Rejects DENY always and ASK unless explicitly confirmed.
+     */
+    fun checkPermissionVault(
+        capability: com.shamia.assistant.model.PermissionCapability,
+        policies: Map<com.shamia.assistant.model.PermissionCapability, com.shamia.assistant.model.PermissionPolicy>,
+        userConfirmed: Boolean
+    ): String? {
+        val policy = policies[capability] ?: com.shamia.assistant.model.PermissionPolicy.ASK
+        return when (policy) {
+            com.shamia.assistant.model.PermissionPolicy.DENY ->
+                "Blocked by Permission Vault: ${capability.label} policy is DENY."
+            com.shamia.assistant.model.PermissionPolicy.ASK ->
+                if (userConfirmed) null
+                else "Blocked by Permission Vault: ${capability.label} requires user confirmation (ASK)."
+            com.shamia.assistant.model.PermissionPolicy.ALWAYS -> null
+        }
+    }
+
     fun execute(
         context: Context,
         action: PendingAction,
         currentControls: DeviceControlState,
+        policies: Map<com.shamia.assistant.model.PermissionCapability, com.shamia.assistant.model.PermissionPolicy> = emptyMap(),
+        userConfirmed: Boolean = false,
         onControlsUpdated: (DeviceControlState) -> Unit,
         onBrightnessRequested: (Int) -> Unit = {},
         onScreenTorchRequested: (Boolean) -> Unit = {}
     ): String {
+        checkPermissionVault(action.capability, policies, userConfirmed)?.let { rejection ->
+            Log.w(TAG, rejection)
+            return rejection
+        }
+
         return when (action.type) {
             DeviceActionType.DIAL_CONTACT -> {
-                val digits = action.targetValue.ifBlank { "1234567890" }
+                val digits = IntentEngine.validatePhoneNumber(action.targetValue)
+                    ?: return "No valid phone number provided — please enter digits before dialing."
                 val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                runCatching { context.startActivity(intent) }
-                "Opened Android Phone Dialer for $digits."
+                val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                if (launched) "Opened Android Phone Dialer for $digits."
+                else "No phone dialer app is available on this device for $digits."
             }
 
             DeviceActionType.OPEN_APP -> {

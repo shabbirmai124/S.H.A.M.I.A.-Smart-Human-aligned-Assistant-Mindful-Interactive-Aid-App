@@ -1,9 +1,8 @@
 package com.shamia.assistant.model
 
 /**
- * S.H.A.M.I.A. — Smart Human-aligned Assistant & Mindful Interactive Aid
- * Kotlin Mobile Architecture Models
- * Exclusive Author & Owner: Md Shabbir Mia <shabbirmia520@gmail.com>
+ * S.H.A.M.I.A. — Local-First Android Assistant & Agent
+ * Data models for inference, tools, memory, permissions, and UI state.
  */
 
 enum class ConversationalIntent {
@@ -73,8 +72,8 @@ enum class VoiceModelKind {
 }
 
 enum class VoiceGender(val label: String) {
-    FEMALE("Female (Clear)"),
-    MALE("Male (Clear)")
+    FEMALE("Female"),
+    MALE("Male")
 }
 
 enum class AppThemeMode(val label: String) {
@@ -89,8 +88,37 @@ enum class RoutineCategory(val label: String) {
 }
 
 data class UserIdentityProfile(
-    val fullName: String = "Md Shabbir Mia",
-    val addressAs: String = "Sir"
+    val fullName: String = "",
+    val addressAs: String = ""
+)
+
+enum class BatteryImpactTier(val label: String) {
+    SMALL("Small"),
+    MEDIUM("Medium"),
+    LARGE("Large")
+}
+
+data class AgentTraceStep(
+    val index: Int,
+    val phase: String, // PLAN, ACT, OBSERVE, REFLECT
+    val toolName: String = "",
+    val detail: String,
+    val succeeded: Boolean = true,
+    val isRetry: Boolean = false
+)
+
+data class AgentTrace(
+    val plan: List<String> = emptyList(),
+    val steps: List<AgentTraceStep> = emptyList(),
+    val totalToolCalls: Int = 0
+)
+
+data class MemoryEntry(
+    val id: Long,
+    val category: String,
+    val content: String,
+    val createdAtMs: Long,
+    val updatedAtMs: Long
 )
 
 data class OpenSourceModelSpec(
@@ -101,7 +129,7 @@ data class OpenSourceModelSpec(
     val sizeLabel: String,
     val minRamGb: Int,
     val chipsetNote: String = "Compatible",
-    val runtimeLabel: String = "Cloud + Ollama",
+    val runtimeLabel: String = "Local Ollama + .task Import",
     val hfRepo: String? = null,
     val ollamaTag: String? = null,
     val cloudModelId: String = "openai",
@@ -110,8 +138,46 @@ data class OpenSourceModelSpec(
     val summary: String = "",
     val isBuiltInOffline: Boolean = false,
     val supportsOfflineInstall: Boolean = true,
-    val isCustom: Boolean = false
-)
+    val isCustom: Boolean = false,
+    val isPrimaryVerified: Boolean = false,
+    val expectedBytes: Long = 0L,
+    val expectedSha256: String? = null
+) {
+    val batteryImpact: BatteryImpactTier
+        get() = when {
+            isBuiltInOffline || minRamGb <= 2 -> BatteryImpactTier.SMALL
+            minRamGb <= 4 -> BatteryImpactTier.MEDIUM
+            else -> BatteryImpactTier.LARGE
+        }
+
+    /** Short unambiguous name for compact pills (prevents mid-word truncation at 360dp). */
+    val shortName: String
+        get() = when (id) {
+            "offline-core" -> "Offline Core"
+            "smollm2-360m-webgpu" -> "SmolLM 135M"
+            "qwen25-0.5b-webgpu" -> "Qwen 2.5 0.5B"
+            "qwen25-1.5b-edge" -> "Qwen 2.5 1.5B"
+            "qwen25-3b-edge" -> "Qwen 2.5 3B"
+            "deepseek-r1-1.5b" -> "DeepSeek 1.5B"
+            "phi35-mini-free" -> "Phi-4 Mini"
+            else -> name
+                .removePrefix("S.H.A.M.I.A. ")
+                .substringBefore(" ·")
+                .substringBefore(" (")
+                .replace("Instruct", "")
+                .trim()
+                .take(16)
+        }
+
+    /** Concise single-unit size badge for model pills and metadata rows. */
+    val sizeBadge: String
+        get() = when {
+            isBuiltInOffline -> "0 MB"
+            sizeLabel.contains("GB", ignoreCase = true) ->
+                sizeLabel.substringBefore(" Download").substringBefore(" (").substringBefore(" Built").trim()
+            else -> sizeLabel.substringBefore(" Download").trim()
+        }
+}
 
 data class OfflineVoiceModelSpec(
     val id: String,
@@ -141,7 +207,8 @@ data class DeviceTelemetry(
 
 data class GroundingLink(
     val title: String,
-    val uri: String
+    val uri: String,
+    val citationIndex: Int = 0
 )
 
 data class CoachingTip(
@@ -157,7 +224,11 @@ data class ModelExecutionMeta(
     val providerEngine: String,
     val cacheBypassed: Boolean = true,
     val verifiedExactModel: Boolean = false,
-    val verificationProof: String = ""
+    val verificationProof: String = "",
+    val tokensPerSec: Double? = null,
+    val latencyMs: Long = 0L,
+    val batteryImpact: BatteryImpactTier = BatteryImpactTier.SMALL,
+    val isOfflineDeterministicFallback: Boolean = false
 )
 
 data class PendingAction(
@@ -169,6 +240,7 @@ data class PendingAction(
     val targetValue: String = "",
     val toggleState: Boolean = true,
     val numericValue: Int = 100,
+    val durationMillis: Long = 0L,
     val status: ActionStatus = ActionStatus.PENDING
 )
 
@@ -186,7 +258,10 @@ data class HudMessage(
     val pendingAction: PendingAction? = null,
     val coachingTip: CoachingTip? = null,
     val showBreathingGuide: Boolean = false,
-    val groundingLinks: List<GroundingLink> = emptyList()
+    val groundingLinks: List<GroundingLink> = emptyList(),
+    val agentTrace: AgentTrace? = null,
+    val canRetryTimeout: Boolean = false,
+    val retryPrompt: String? = null
 )
 
 data class RoutineItem(

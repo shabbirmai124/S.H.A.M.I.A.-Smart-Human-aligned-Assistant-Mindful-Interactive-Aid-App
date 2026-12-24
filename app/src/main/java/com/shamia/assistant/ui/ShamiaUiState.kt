@@ -10,6 +10,7 @@ import com.shamia.assistant.model.DeviceControlState
 import com.shamia.assistant.model.DeviceHardwareSpec
 import com.shamia.assistant.model.DeviceTelemetry
 import com.shamia.assistant.model.HudMessage
+import com.shamia.assistant.model.MemoryEntry
 import com.shamia.assistant.model.NoteItem
 import com.shamia.assistant.model.OpenSourceModelSpec
 import com.shamia.assistant.model.PendingAction
@@ -37,6 +38,7 @@ data class ShamiaUiState(
     val isGenerating: Boolean = false,
     val liveTranscript: String = "",
     val voiceReplyEnabled: Boolean = true,
+    val ttsAvailable: Boolean = true,
     val handsFreeVoiceMode: Boolean = false,
     val interactionSoundEnabled: Boolean = true,
     val voiceGender: VoiceGender = VoiceGender.FEMALE,
@@ -62,6 +64,8 @@ data class ShamiaUiState(
     val ollamaTestStatus: String = "",
     val tasks: List<TaskItem> = emptyList(),
     val notes: List<NoteItem> = emptyList(),
+    val memoryEntries: List<MemoryEntry> = emptyList(),
+    val memorySearchQuery: String = "",
     val routine: List<RoutineItem> = emptyList(),
     val syllabus: List<SyllabusItem> = emptyList(),
     val alarms: List<AlarmItem> = emptyList(),

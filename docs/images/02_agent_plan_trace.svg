@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440" width="640" height="440" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="640" height="440" rx="20" fill="#06090F" stroke="#2E4057" stroke-width="2"/>
+  <text x="28" y="38" fill="#F1F5F9" font-size="18" font-weight="700">Agent Loop — Expanded "Show plan" Trace</text>
+  <text x="28" y="58" fill="#A8B8CC" font-size="12" font-family="monospace">Plan → Act → Observe → Reflect · Max 5 tool calls/turn · 1 retry on failure</text>
+
+  <!-- Card -->
+  <rect x="28" y="78" width="584" height="334" rx="14" fill="#162030" stroke="#2E4057"/>
+  <rect x="44" y="96" width="552" height="38" rx="8" fill="#0E1520" stroke="#38BDF8"/>
+  <text x="60" y="120" fill="#7DD3FC" font-size="13" font-family="monospace" font-weight="600">Hide plan (3/5 tools)</text>
+  <text x="580" y="120" fill="#7DD3FC" font-size="16" text-anchor="end">▴</text>
+
+  <!-- Steps -->
+  <rect x="44" y="146" width="552" height="36" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="60" y="169" fill="#7DD3FC" font-size="12" font-family="monospace">1. [PLAN] Evaluate arithmetic via calculate tool</text>
+
+  <rect x="44" y="190" width="552" height="36" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="60" y="213" fill="#FBBF24" font-size="12" font-family="monospace">2. [ACT] Call calculate({"expression":"(42+18)*3"})</text>
+
+  <rect x="44" y="234" width="552" height="36" rx="8" fill="#0E1520" stroke="#34D399"/>
+  <text x="60" y="257" fill="#34D399" font-size="12" font-family="monospace">3. [OBSERVE] (42+18)*3 = 180</text>
+
+  <rect x="44" y="278" width="552" height="36" rx="8" fill="#0E1520" stroke="#F87171"/>
+  <text x="60" y="301" fill="#F87171" font-size="12" font-family="monospace">4. [OBSERVE] open_app({"target":"evil_app"}) → Rejected (not allowlisted)</text>
+
+  <rect x="44" y="322" width="552" height="36" rx="8" fill="#0C2D48" stroke="#A78BFA"/>
+  <text x="60" y="345" fill="#A78BFA" font-size="12" font-family="monospace">5. [REFLECT:RETRY] Single retry with validated schema repair</text>
+
+  <rect x="44" y="366" width="552" height="32" rx="8" fill="#0E1520" stroke="#2E4057"/>
+  <text x="60" y="387" fill="#A8B8CC" font-size="11" font-family="monospace">Registry tools: open_dialer · toggle_flashlight · set_alarm · create_note · read_notes · web_search · calculate · open_app</text>
+</svg>

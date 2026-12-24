@@ -1,5 +1,7 @@
 package com.shamia.assistant.ui.components
 
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -21,8 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,23 +39,42 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.shamia.assistant.model.CoreVisualState
 import com.shamia.assistant.ui.theme.AmberWarn
+import com.shamia.assistant.ui.theme.DialCavityTone
+import com.shamia.assistant.ui.theme.DialGlowMidTone
+import com.shamia.assistant.ui.theme.DialPlateTone
 import com.shamia.assistant.ui.theme.EmeraldOk
+import com.shamia.assistant.ui.theme.OrbitNodeTone
 import com.shamia.assistant.ui.theme.SapphireBright
 import com.shamia.assistant.ui.theme.SapphirePulse
+import com.shamia.assistant.ui.theme.ShamiaSpacing
+import com.shamia.assistant.ui.theme.SphereInnerTone
+import com.shamia.assistant.ui.theme.SphereMidTone
+import com.shamia.assistant.ui.theme.SphereOuterTone
 import com.shamia.assistant.ui.theme.TextSecondary
+import com.shamia.assistant.ui.theme.ThinkingViolet
+import com.shamia.assistant.ui.theme.isLightShamiaTheme
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/**
+ * Voice status dial with lifecycle-aware animation that honors system reduce-motion
+ * (`Settings.Global.ANIMATOR_DURATION_SCALE`). Uses centralized theme tokens only.
+ */
 @Composable
 fun QuantumCore(
     coreState: CoreVisualState,
@@ -60,72 +84,118 @@ fun QuantumCore(
     onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = when (coreState) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val reduceMotion = remember(context) {
+        runCatching {
+            val scale = Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+            scale <= 0f
+        }.getOrDefault(false)
+    }
+
+    val shouldAnimate = isResumed && !reduceMotion
+
+    // Violet tertiary is reserved strictly for the active THINKING state.
+    val targetAccent = when (coreState) {
         CoreVisualState.AWAITING_PERMISSION -> AmberWarn
+        CoreVisualState.THINKING -> ThinkingViolet
         CoreVisualState.SPEAKING -> SapphireBright
         CoreVisualState.LISTENING -> EmeraldOk
-        else -> SapphirePulse
+        CoreVisualState.IDLE -> SapphirePulse
     }
+    val accent by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 220),
+        label = "dial_accent"
+    )
 
     val stateLabel = when (coreState) {
         CoreVisualState.IDLE -> "Ready for $addressAs"
-        CoreVisualState.LISTENING -> "Listening..."
-        CoreVisualState.THINKING -> "Reasoning..."
-        CoreVisualState.SPEAKING -> "Speaking..."
+        CoreVisualState.LISTENING -> "Listening"
+        CoreVisualState.THINKING -> "Thinking"
+        CoreVisualState.SPEAKING -> "Speaking"
         CoreVisualState.AWAITING_PERMISSION -> "Awaiting Authorization"
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "quantum_core")
-    val outerOrbitAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (coreState) {
-                    CoreVisualState.THINKING -> 4200
-                    CoreVisualState.LISTENING -> 5600
-                    else -> 14000
-                },
-                easing = LinearEasing
-            )
-        ),
-        label = "outer_orbit_angle"
-    )
-    val midOrbitAngle by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (coreState) {
-                    CoreVisualState.LISTENING, CoreVisualState.THINKING -> 3600
-                    else -> 9800
-                },
-                easing = LinearEasing
-            )
-        ),
-        label = "mid_orbit_angle"
-    )
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (coreState == CoreVisualState.LISTENING || coreState == CoreVisualState.SPEAKING) 700 else 2100
+    val outerOrbitAngle: Float
+    val midOrbitAngle: Float
+    val pulse: Float
+
+    if (shouldAnimate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "status_dial")
+        outerOrbitAngle = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (coreState) {
+                        CoreVisualState.THINKING -> 4200
+                        CoreVisualState.LISTENING -> 5600
+                        else -> 14000
+                    },
+                    easing = LinearEasing
+                )
             ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
+            label = "outer_orbit_angle"
+        ).value
+        midOrbitAngle = infiniteTransition.animateFloat(
+            initialValue = 360f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (coreState) {
+                        CoreVisualState.LISTENING, CoreVisualState.THINKING -> 3600
+                        else -> 9800
+                    },
+                    easing = LinearEasing
+                )
+            ),
+            label = "mid_orbit_angle"
+        ).value
+        pulse = infiniteTransition.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (coreState == CoreVisualState.LISTENING || coreState == CoreVisualState.SPEAKING) 700 else 2100
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        ).value
+    } else {
+        outerOrbitAngle = 0f
+        midOrbitAngle = 0f
+        pulse = 1f
+    }
 
-    val isLight = com.shamia.assistant.ui.theme.isLightShamiaTheme
-    val dialPlateColor = if (isLight) Color(0xFFF1F5FD) else Color(0xFF0B131E)
-    val cavityColor = if (isLight) Color(0xFFE8F0FE) else Color(0xFF050A11)
-    val glowMidColor = if (isLight) Color(0xFFD2E3FC).copy(alpha = 0.45f) else Color(0xFF0A1420).copy(alpha = 0.35f)
-    val sphereOuterDark = if (isLight) Color(0xFF174EA6) else Color(0xFF082F49)
-    val sphereMidDark = if (isLight) Color(0xFF1967D2) else Color(0xFF0369A1)
-    val sphereInnerLight = if (isLight) Color(0xFF8AB4F8) else Color(0xFF7DD3FC)
+    val isLight = isLightShamiaTheme
+    val dialPlateColor = DialPlateTone
+    val cavityColor = DialCavityTone
+    val glowMidColor = DialGlowMidTone
+    val sphereOuterDark = SphereOuterTone
+    val sphereMidDark = SphereMidTone
+    val sphereInnerLight = SphereInnerTone
+    val orbitNodeColor = if (isLight) accent else OrbitNodeTone
 
-    val orbSize = if (compact) 74.dp else 168.dp
+    val orbSize = if (compact) 64.dp else 160.dp
 
     Column(
         modifier = modifier,
@@ -140,20 +210,23 @@ fun QuantumCore(
                 .clip(CircleShape)
                 .testTag("arc_reactor_button")
                 .semantics {
-                    contentDescription = "S.H.A.M.I.A. Quantum Core voice trigger. Status: $stateLabel"
+                    contentDescription = "S.H.A.M.I.A. voice status dial. Status: $stateLabel. Double tap to toggle voice input."
                 }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     role = Role.Button,
-                    onClick = onTap
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTap()
+                    }
                 )
         ) {
             Canvas(modifier = Modifier.size(orbSize)) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val r = size.minDimension / 2f
 
-                // 1. Soft atmospheric ambient glow
+                // 1. Ambient radial halo
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -168,20 +241,20 @@ fun QuantumCore(
                     center = center
                 )
 
-                // 2. Outer instrument dial plate + thin precision rim
+                // 2. Instrument dial plate + rim
                 drawCircle(
                     color = dialPlateColor,
                     radius = r * 0.90f,
                     center = center
                 )
                 drawCircle(
-                    color = accent.copy(alpha = if (isLight) 0.38f else 0.26f),
+                    color = accent.copy(alpha = if (isLight) 0.42f else 0.30f),
                     radius = r * 0.90f,
                     center = center,
                     style = Stroke(width = if (compact) 1.2f else 1.8f)
                 )
 
-                // 3. 60 Precision chronometer ticks (12 major ticks + 48 fine ticks)
+                // 3. 60-tick chronometer bezel
                 for (i in 0 until 60) {
                     val deg = i * 6.0
                     val rad = deg * PI / 180.0
@@ -189,7 +262,7 @@ fun QuantumCore(
                     val rStart = r * (if (isMajor) 0.77f else 0.82f)
                     val rEnd = r * 0.865f
                     drawLine(
-                        color = accent.copy(alpha = if (isMajor) 0.75f else 0.24f),
+                        color = accent.copy(alpha = if (isMajor) 0.78f else 0.26f),
                         start = Offset(
                             center.x + (rStart * cos(rad)).toFloat(),
                             center.y + (rStart * sin(rad)).toFloat()
@@ -203,7 +276,7 @@ fun QuantumCore(
                     )
                 }
 
-                // 4. Primary rotating orbital telemetry arcs + glowing satellite nodes
+                // 4. Primary rotating orbital arcs + satellite nodes
                 rotate(degrees = outerOrbitAngle, pivot = center) {
                     val orbitR = r * 0.67f
                     val arcTopLeft = Offset(center.x - orbitR, center.y - orbitR)
@@ -249,7 +322,7 @@ fun QuantumCore(
                     val node1Rad = 262.0 * PI / 180.0
                     val node2Rad = 82.0 * PI / 180.0
                     drawCircle(
-                        color = if (isLight) accent else Color(0xFFBAE6FD),
+                        color = orbitNodeColor,
                         radius = if (compact) 2.2f else 3.8f,
                         center = Offset(
                             center.x + (orbitR * cos(node1Rad)).toFloat(),
@@ -266,7 +339,7 @@ fun QuantumCore(
                     )
                 }
 
-                // 5. Counter-rotating inner micro-dashed orbital ring
+                // 5. Counter-rotating inner dashed ring
                 rotate(degrees = midOrbitAngle, pivot = center) {
                     drawCircle(
                         color = accent.copy(alpha = 0.40f),
@@ -280,7 +353,7 @@ fun QuantumCore(
                     )
                 }
 
-                // 6. Inner core cavity + crisp aperture ring
+                // 6. Inner cavity + aperture ring
                 drawCircle(
                     color = cavityColor,
                     radius = r * 0.44f,
@@ -293,7 +366,7 @@ fun QuantumCore(
                     style = Stroke(width = if (compact) 1.4f else 2.2f)
                 )
 
-                // 7. 3D Luminous Quantum Core Sphere with off-center specular glow
+                // 7. Gradient status sphere (single deliberate gradient on the dial)
                 val sphereR = r * 0.30f * pulse
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -311,7 +384,7 @@ fun QuantumCore(
                     center = center
                 )
 
-                // 8. Top glass crescent specular reflection on the 3D sphere
+                // 8. Specular arc
                 val highlightR = sphereR * 0.80f
                 drawArc(
                     color = Color.White.copy(alpha = 0.72f),
@@ -326,19 +399,18 @@ fun QuantumCore(
         }
 
         if (!compact) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(ShamiaSpacing.Sm))
             Text(
                 text = stateLabel.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
                 color = accent,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp
+                fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = activeModelName,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
-                modifier = Modifier.padding(top = 2.dp)
+                modifier = Modifier.padding(top = ShamiaSpacing.Xs)
             )
         }
     }

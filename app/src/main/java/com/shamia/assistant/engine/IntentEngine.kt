@@ -15,8 +15,12 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 object IntentEngine {
+
+    private val actionIdSeq = AtomicLong(1L)
+    fun nextActionId(prefix: String = "act"): String = "$prefix-${System.currentTimeMillis()}-${actionIdSeq.getAndIncrement()}"
 
     private val supportedApps = linkedMapOf(
         "spotify" to ("Spotify" to "https://open.spotify.com"),
@@ -40,9 +44,11 @@ object IntentEngine {
     ): PermissionPolicy = policies[capability] ?: PermissionPolicy.ASK
 
     fun validatePhoneNumber(raw: String): String? {
-        val cleaned = raw.replace(Regex("[^\\d+]"), "")
-        val digits = cleaned.replace(Regex("\\D"), "")
-        return if (digits.length in 3..15) cleaned else null
+        val trimmed = raw.trim()
+        val hasLeadingPlus = trimmed.startsWith("+")
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.length !in 3..15) return null
+        return if (hasLeadingPlus) "+$digits" else digits
     }
 
     fun resolveSupportedApp(appName: String): Pair<String, String>? {
@@ -78,7 +84,8 @@ object IntentEngine {
         val label: String,
         val minutesFromNow: Int,
         val triggerAtMillis: Long,
-        val formattedTime: String
+        val formattedTime: String,
+        val durationMillis: Long = (minutesFromNow * 60_000L).coerceAtLeast(1_000L)
     )
 
     fun parseAlarmRequest(input: String, nowMillis: Long = System.currentTimeMillis()): ParsedAlarm {
@@ -96,11 +103,15 @@ object IntentEngine {
             }
             val triggerAt = nowMillis + deltaMs
             val minsApprox = ((deltaMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            val displayFmt = if (unit.startsWith("sec") && amount < 60) {
+                SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+            } else timeFmt
             return ParsedAlarm(
                 label = "Timer ($amount $unit)",
                 minutesFromNow = minsApprox,
                 triggerAtMillis = triggerAt,
-                formattedTime = timeFmt.format(Date(triggerAt))
+                formattedTime = displayFmt.format(Date(triggerAt)),
+                durationMillis = deltaMs
             )
         }
 
@@ -120,23 +131,27 @@ object IntentEngine {
                     set(Calendar.MILLISECOND, 0)
                     if (timeInMillis <= nowMillis) add(Calendar.DAY_OF_YEAR, 1)
                 }
-                val diffMins = ((cal.timeInMillis - nowMillis) / 60_000L).toInt().coerceAtLeast(1)
+                val diffMs = (cal.timeInMillis - nowMillis).coerceAtLeast(1_000L)
+                val diffMins = ((diffMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
                 val formatted = timeFmt.format(Date(cal.timeInMillis))
                 return ParsedAlarm(
                     label = "Alarm ($formatted)",
                     minutesFromNow = diffMins,
                     triggerAtMillis = cal.timeInMillis,
-                    formattedTime = formatted
+                    formattedTime = formatted,
+                    durationMillis = diffMs
                 )
             }
         }
 
-        val fallbackAt = nowMillis + 5 * 60_000L
+        val fallbackMs = 5 * 60_000L
+        val fallbackAt = nowMillis + fallbackMs
         return ParsedAlarm(
             label = "Quick 5-Minute Alarm",
             minutesFromNow = 5,
             triggerAtMillis = fallbackAt,
-            formattedTime = timeFmt.format(Date(fallbackAt))
+            formattedTime = timeFmt.format(Date(fallbackAt)),
+            durationMillis = fallbackMs
         )
     }
 
@@ -167,12 +182,13 @@ object IntentEngine {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return LocalIntentResult(false)
         val lower = trimmed.lowercase(Locale.US)
-        val addr = addressAs.trim().ifEmpty { "Sir" }
+        val rawAddr = addressAs.trim()
+        val addrSuffix = if (rawAddr.isNotEmpty()) ", $rawAddr" else ""
 
         // 1. Time & Date query
         if (Regex("^(what('s| is) the time|tell me the time|current time|time please|what time is it)\\b").containsMatchIn(lower) || lower == "time") {
             val formatted = SimpleDateFormat("hh:mm a 'on' EEEE, MMM d", Locale.getDefault()).format(Date())
-            return LocalIntentResult(true, ConversationalIntent.GENERAL, "It is currently $formatted, $addr.")
+            return LocalIntentResult(true, ConversationalIntent.GENERAL, "It is currently $formatted$addrSuffix.")
         }
 
         // 2. Battery query
@@ -180,9 +196,9 @@ object IntentEngine {
             val pct = telemetry.batteryPct
             val msg = if (pct != null) {
                 val status = if (telemetry.isCharging) "charging" else "discharging"
-                "Power reserves are at $pct% and currently $status, $addr."
+                "Power reserves are at $pct% and currently $status$addrSuffix."
             } else {
-                "Direct battery telemetry is unavailable right now, $addr, though all core systems are steady."
+                "Direct battery telemetry is unavailable right now$addrSuffix, though all core systems are steady."
             }
             return LocalIntentResult(true, ConversationalIntent.GENERAL, msg)
         }
@@ -200,7 +216,7 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.GENERAL,
-                replyText = "All subsystems are nominal, $addr: $powerPart, Wi-Fi ${if (controls.wifi) "on" else "off"}, Bluetooth ${if (controls.bluetooth) "on" else "off"}, DND ${if (controls.dnd) "on" else "off"}, $pending pending tasks, $activeAlarms active alarms, ${routine.size} routine blocks, and $studyPending syllabus topics remaining."
+                replyText = "All subsystems are nominal$addrSuffix: $powerPart, Wi-Fi ${if (controls.wifi) "on" else "off"}, Bluetooth ${if (controls.bluetooth) "on" else "off"}, DND ${if (controls.dnd) "on" else "off"}, $pending pending tasks, $activeAlarms active alarms, ${routine.size} routine blocks, and $studyPending syllabus topics remaining."
             )
         }
 
@@ -215,9 +231,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Wi-Fi ${if (next) "activation" else "deactivation"} staged, $addr. Please authorize.",
+                replyText = "Wi-Fi ${if (next) "activation" else "deactivation"} staged$addrSuffix. Please authorize.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.TOGGLE_WIFI,
                     capability = PermissionCapability.DEVICE_CONTROL,
                     title = "${if (next) "Enable" else "Disable"} Wi-Fi",
@@ -237,9 +253,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Bluetooth toggle staged, $addr. Please authorize.",
+                replyText = "Bluetooth toggle staged$addrSuffix. Please authorize.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.TOGGLE_BLUETOOTH,
                     capability = PermissionCapability.DEVICE_CONTROL,
                     title = "${if (next) "Enable" else "Disable"} Bluetooth",
@@ -259,9 +275,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Do Not Disturb mode staged, $addr. Please authorize.",
+                replyText = "Do Not Disturb mode staged$addrSuffix. Please authorize.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.TOGGLE_DND,
                     capability = PermissionCapability.DEVICE_CONTROL,
                     title = "${if (next) "Enable" else "Disable"} Do Not Disturb",
@@ -281,9 +297,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Flashlight beam staged, $addr. Please authorize.",
+                replyText = "Flashlight beam staged$addrSuffix. Please authorize.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.TOGGLE_FLASHLIGHT,
                     capability = PermissionCapability.DEVICE_CONTROL,
                     title = "${if (next) "Enable" else "Disable"} Flashlight",
@@ -294,13 +310,13 @@ object IntentEngine {
         }
 
         Regex("\\b(?:set\\s+)?brightness\\s+(?:to\\s+)?(\\d{1,3})\\s*%?").find(lower)?.let { m ->
-            val pct = (m.groupValues[1].toIntOrNull() ?: 80).coerceIn(25, 100)
+            val pct = (m.groupValues[1].toIntOrNull() ?: 80).coerceIn(10, 100)
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Display brightness change to $pct% staged, $addr. Please authorize.",
+                replyText = "Display brightness change to $pct% staged$addrSuffix. Please authorize.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.SET_BRIGHTNESS,
                     capability = PermissionCapability.DEVICE_CONTROL,
                     title = "Set Brightness to $pct%",
@@ -315,7 +331,7 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Completed items have been cleared from your priority ledger, $addr.",
+                replyText = "Completed items have been cleared from your priority ledger$addrSuffix.",
                 memoryMutation = MemoryMutation.ClearCompletedTasks
             )
         }
@@ -328,7 +344,7 @@ object IntentEngine {
                 return LocalIntentResult(
                     handled = true,
                     intent = ConversationalIntent.DEVICE_ACTION,
-                    replyText = "Recorded to your priority ledger, $addr: \"$title\".",
+                    replyText = "Recorded to your priority ledger$addrSuffix: \"$title\".",
                     memoryMutation = MemoryMutation.AddTask(title, isHigh)
                 )
             }
@@ -341,7 +357,7 @@ object IntentEngine {
                 return LocalIntentResult(
                     handled = true,
                     intent = ConversationalIntent.DEVICE_ACTION,
-                    replyText = "Noted and archived locally, $addr.",
+                    replyText = "Noted and archived locally$addrSuffix.",
                     memoryMutation = MemoryMutation.AddNote(content)
                 )
             }
@@ -355,9 +371,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "I have prepared a call to $displayTarget, $addr. Please confirm permission to proceed.",
+                replyText = "I have prepared a call to $displayTarget$addrSuffix. Please confirm permission to proceed.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.DIAL_CONTACT,
                     capability = PermissionCapability.DIAL_CONTACT,
                     title = "Dial $displayTarget",
@@ -378,9 +394,9 @@ object IntentEngine {
                 return LocalIntentResult(
                     handled = true,
                     intent = ConversationalIntent.DEVICE_ACTION,
-                    replyText = "Standing by to open ${app.first}, $addr. Awaiting your authorization.",
+                    replyText = "Standing by to open ${app.first}$addrSuffix. Awaiting your authorization.",
                     proposedAction = PendingAction(
-                        id = "act-${System.currentTimeMillis()}",
+                        id = nextActionId(),
                         type = DeviceActionType.OPEN_APP,
                         capability = PermissionCapability.OPEN_APP,
                         title = "Open ${app.first}",
@@ -398,9 +414,9 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Music queue primed for \"$query\", $addr. Shall I begin playback?",
+                replyText = "Music queue primed for \"$query\"$addrSuffix. Shall I begin playback?",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.PLAY_MUSIC,
                     capability = PermissionCapability.PLAY_MUSIC,
                     title = "Play Ambient Focus Music",
@@ -417,15 +433,16 @@ object IntentEngine {
             return LocalIntentResult(
                 handled = true,
                 intent = ConversationalIntent.DEVICE_ACTION,
-                replyText = "Alarm staged for ${parsed.formattedTime}, $addr. Please authorize to arm it.",
+                replyText = "Alarm staged for ${parsed.formattedTime}$addrSuffix. Please authorize to arm it.",
                 proposedAction = PendingAction(
-                    id = "act-${System.currentTimeMillis()}",
+                    id = nextActionId(),
                     type = DeviceActionType.SET_ALARM,
                     capability = PermissionCapability.SET_ALARM,
                     title = "Set ${parsed.label}",
                     detail = "Schedule an audible chime for ${parsed.formattedTime}.",
                     targetValue = parsed.formattedTime,
-                    numericValue = parsed.minutesFromNow
+                    numericValue = parsed.minutesFromNow,
+                    durationMillis = parsed.durationMillis
                 )
             )
         }

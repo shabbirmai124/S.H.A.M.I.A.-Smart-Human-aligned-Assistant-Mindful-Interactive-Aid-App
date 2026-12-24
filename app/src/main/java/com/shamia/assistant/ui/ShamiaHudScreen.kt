@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -21,19 +23,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.FlashlightOff
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.SettingsInputComponent
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -67,14 +73,17 @@ import com.shamia.assistant.ui.tabs.ModelsHubTab
 import com.shamia.assistant.ui.tabs.PhoneAndVaultTab
 import com.shamia.assistant.ui.tabs.PlannerTab
 import com.shamia.assistant.ui.tabs.VaultTab
+import com.shamia.assistant.ui.theme.CardBorder
 import com.shamia.assistant.ui.theme.CardSlate
 import com.shamia.assistant.ui.theme.EmeraldOk
 import com.shamia.assistant.ui.theme.GraphiteSurface
 import com.shamia.assistant.ui.theme.ObsidianVoid
 import com.shamia.assistant.ui.theme.RoseDeny
+import com.shamia.assistant.ui.theme.SapphireContainer
 import com.shamia.assistant.ui.theme.SapphirePulse
 import com.shamia.assistant.ui.theme.TextPrimary
 import com.shamia.assistant.ui.theme.TextSecondary
+import com.shamia.assistant.ui.theme.TorchOverlayContentTone
 
 enum class WorkspaceTab(val label: String) {
     HUD("HUD"),
@@ -84,6 +93,7 @@ enum class WorkspaceTab(val label: String) {
     VAULT("Vault")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShamiaHudScreen(
     vm: ShamiaViewModel,
@@ -91,13 +101,12 @@ fun ShamiaHudScreen(
     onRequestHandsFreeVoiceMode: () -> Unit
 ) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    val inputDraft by vm.draftInput.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(WorkspaceTab.HUD) }
     var showIdentityDialog by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
-    var inputDraft by remember { mutableStateOf("") }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val isLight = state.themeMode == AppThemeMode.LIGHT
 
     BackHandler(enabled = currentTab != WorkspaceTab.HUD || state.screenTorchActive) {
         if (state.screenTorchActive) {
@@ -134,7 +143,10 @@ fun ShamiaHudScreen(
                 )
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     OutlinedButton(
                         onClick = { vm.alwaysAllowAction(msgId, null) },
                         border = BorderStroke(1.dp, SapphirePulse),
@@ -195,16 +207,13 @@ fun ShamiaHudScreen(
             .fillMaxSize()
             .background(ObsidianVoid)
     ) {
-        // Show subtle obsidian texture only in Dark Mode; keep Google White pure, clean & bright!
-        if (!isLight) {
-            Image(
-                painter = painterResource(id = R.drawable.img_obsidian_backdrop),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.12f,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.img_obsidian_backdrop),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.10f,
+            modifier = Modifier.fillMaxSize()
+        )
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideTablet = maxWidth >= 840.dp
@@ -227,7 +236,6 @@ fun ShamiaHudScreen(
                         state = state,
                         onNewChat = { showNewChatDialog = true },
                         onToggleVoiceReply = vm::toggleVoiceReply,
-                        onToggleTheme = vm::toggleThemeMode,
                         onToggleVoiceAssistantMode = {
                             currentTab = WorkspaceTab.HUD
                             onRequestHandsFreeVoiceMode()
@@ -238,37 +246,72 @@ fun ShamiaHudScreen(
                 bottomBar = {
                     if (!isWideTablet) {
                         val pendingTasks = state.tasks.count { !it.completed }
-                        NavigationBar(containerColor = GraphiteSurface) {
-                            NavigationBarItem(
-                                selected = currentTab == WorkspaceTab.HUD,
-                                onClick = { currentTab = WorkspaceTab.HUD },
-                                icon = { Icon(Icons.Filled.Hub, contentDescription = "HUD Cockpit") },
-                                label = { Text("HUD") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == WorkspaceTab.PLANNER,
-                                onClick = { currentTab = WorkspaceTab.PLANNER },
-                                icon = { Icon(Icons.Filled.DateRange, contentDescription = "Tasks and Planner") },
-                                label = { Text("Tasks ($pendingTasks)") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == WorkspaceTab.PHONE,
-                                onClick = { currentTab = WorkspaceTab.PHONE },
-                                icon = { Icon(Icons.Filled.SettingsInputComponent, contentDescription = "Phone Controls") },
-                                label = { Text("Phone") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == WorkspaceTab.MODELS,
-                                onClick = { currentTab = WorkspaceTab.MODELS },
-                                icon = { Icon(Icons.Filled.Memory, contentDescription = "Models Hub") },
-                                label = { Text("Models") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == WorkspaceTab.VAULT,
-                                onClick = { currentTab = WorkspaceTab.VAULT },
-                                icon = { Icon(Icons.Filled.Shield, contentDescription = "Permission Vault") },
-                                label = { Text("Vault") }
-                            )
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = SapphirePulse,
+                            selectedTextColor = SapphirePulse,
+                            indicatorColor = SapphireContainer,
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary
+                        )
+                        Column {
+                            HorizontalDivider(color = CardBorder)
+                            NavigationBar(
+                                containerColor = GraphiteSurface,
+                                tonalElevation = 0.dp
+                            ) {
+                                NavigationBarItem(
+                                    selected = currentTab == WorkspaceTab.HUD,
+                                    onClick = { currentTab = WorkspaceTab.HUD },
+                                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "HUD Assistant") },
+                                    label = { Text("HUD", maxLines = 1) },
+                                    colors = navColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == WorkspaceTab.PLANNER,
+                                    onClick = { currentTab = WorkspaceTab.PLANNER },
+                                    icon = {
+                                        if (pendingTasks > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = SapphirePulse,
+                                                        contentColor = ObsidianVoid
+                                                    ) {
+                                                        Text(pendingTasks.coerceAtMost(99).toString())
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(Icons.Rounded.Checklist, contentDescription = "Tasks and Planner")
+                                            }
+                                        } else {
+                                            Icon(Icons.Rounded.Checklist, contentDescription = "Tasks and Planner")
+                                        }
+                                    },
+                                    label = { Text("Tasks", maxLines = 1) },
+                                    colors = navColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == WorkspaceTab.PHONE,
+                                    onClick = { currentTab = WorkspaceTab.PHONE },
+                                    icon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = "Phone Controls") },
+                                    label = { Text("Phone", maxLines = 1) },
+                                    colors = navColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == WorkspaceTab.MODELS,
+                                    onClick = { currentTab = WorkspaceTab.MODELS },
+                                    icon = { Icon(Icons.Rounded.Memory, contentDescription = "Models Hub") },
+                                    label = { Text("Models", maxLines = 1) },
+                                    colors = navColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == WorkspaceTab.VAULT,
+                                    onClick = { currentTab = WorkspaceTab.VAULT },
+                                    icon = { Icon(Icons.Rounded.Shield, contentDescription = "Vault") },
+                                    label = { Text("Vault", maxLines = 1) },
+                                    colors = navColors
+                                )
+                            }
                         }
                     }
                 }
@@ -295,11 +338,11 @@ fun ShamiaHudScreen(
                                     modelDropdownExpanded = false
                                 },
                                 inputDraft = inputDraft,
-                                onInputChange = { inputDraft = it },
+                                onInputChange = vm::updateDraftInput,
                                 onSend = {
                                     if (inputDraft.isNotBlank()) {
                                         vm.sendMessage(inputDraft)
-                                        inputDraft = ""
+                                        vm.updateDraftInput("")
                                     }
                                 },
                                 onStopGeneration = vm::stopGeneration,
@@ -323,7 +366,7 @@ fun ShamiaHudScreen(
                             modifier = Modifier
                                 .weight(0.44f)
                                 .fillMaxHeight()
-                                .background(GraphiteSurface.copy(alpha = if (isLight) 1f else 0.72f))
+                                .background(GraphiteSurface.copy(alpha = 0.85f))
                         ) {
                             val sideTabs = listOf(WorkspaceTab.PLANNER, WorkspaceTab.PHONE, WorkspaceTab.MODELS, WorkspaceTab.VAULT)
                             TabRow(
@@ -367,11 +410,11 @@ fun ShamiaHudScreen(
                                     modelDropdownExpanded = false
                                 },
                                 inputDraft = inputDraft,
-                                onInputChange = { inputDraft = it },
+                                onInputChange = vm::updateDraftInput,
                                 onSend = {
                                     if (inputDraft.isNotBlank()) {
                                         vm.sendMessage(inputDraft)
-                                        inputDraft = ""
+                                        vm.updateDraftInput("")
                                     }
                                 },
                                 onStopGeneration = vm::stopGeneration,
@@ -411,7 +454,7 @@ fun ShamiaHudScreen(
                     onClick = vm::turnOffScreenTorch,
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF202124),
+                        containerColor = TorchOverlayContentTone,
                         contentColor = Color.White
                     ),
                     modifier = Modifier
@@ -501,7 +544,13 @@ private fun WorkspaceTabContent(
         )
         WorkspaceTab.VAULT -> VaultTab(
             state = state,
-            onSetPermission = vm::setPermissionPolicy
+            onSetPermission = vm::setPermissionPolicy,
+            onSearchMemories = vm::searchMemories,
+            onAddMemory = vm::addMemory,
+            onUpdateMemory = vm::updateMemory,
+            onDeleteMemory = vm::deleteMemory,
+            onExportZip = vm::exportDataZipToUri,
+            onWipeAllData = vm::wipeAllData
         )
     }
 }

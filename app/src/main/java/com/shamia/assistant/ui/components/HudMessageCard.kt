@@ -21,6 +21,9 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -46,20 +49,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shamia.assistant.model.ActionStatus
+import com.shamia.assistant.model.BatteryImpactTier
 import com.shamia.assistant.model.DeviceActionType
 import com.shamia.assistant.model.HudMessage
 import com.shamia.assistant.ui.theme.AmberWarn
 import com.shamia.assistant.ui.theme.CardBorder
 import com.shamia.assistant.ui.theme.CardSlate
 import com.shamia.assistant.ui.theme.EmeraldOk
+import com.shamia.assistant.ui.theme.ErrorContainerTone
 import com.shamia.assistant.ui.theme.GraphiteSurface
 import com.shamia.assistant.ui.theme.ObsidianVoid
 import com.shamia.assistant.ui.theme.RoseDeny
 import com.shamia.assistant.ui.theme.SapphireBright
 import com.shamia.assistant.ui.theme.SapphireContainer
 import com.shamia.assistant.ui.theme.SapphirePulse
+import com.shamia.assistant.ui.theme.SurfaceVariantTone
 import com.shamia.assistant.ui.theme.TextPrimary
 import com.shamia.assistant.ui.theme.TextSecondary
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,6 +76,7 @@ fun HudMessageCard(
     onAlwaysAllow: (messageId: String, phoneOverride: String?) -> Unit,
     onDeny: (messageId: String) -> Unit,
     onSpeakText: (String) -> Unit,
+    onRetryPrompt: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -79,62 +87,42 @@ fun HudMessageCard(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
     ) {
-        // Header row matching the screenshot: S.H.A.M.I.A. · 10:19 PM · GPT-OSS 20B (Open Weights)
+        // Clean header row: S.H.A.M.I.A. · 05:58 + right-aligned speaker replay icon (model name lives in HUD pill / switch divider)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start
         ) {
-            Text(
-                text = if (message.isUser) "YOU" else "S.H.A.M.I.A.",
-                style = MaterialTheme.typography.labelMedium,
-                color = SapphirePulse,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "  ·  ${message.timestampLabel}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
-            val activeModelLabel = message.modelLabel?.takeIf { it.isNotBlank() }
-            if (!message.isUser && activeModelLabel != null) {
-                val isVerified = message.executionMeta?.verifiedExactModel == true
-                Spacer(modifier = Modifier.width(6.dp))
-                if (isVerified) {
-                    Icon(
-                        imageVector = Icons.Filled.VerifiedUser,
-                        contentDescription = "Strictly verified active model response",
-                        tint = EmeraldOk,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start,
+                modifier = if (!message.isUser) Modifier.weight(1f) else Modifier
+            ) {
                 Text(
-                    text = activeModelLabel,
+                    text = if (message.isUser) "You" else "S.H.A.M.I.A.",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (message.isUser) SapphireBright else TextPrimary
+                )
+                Text(
+                    text = "  ·  ${message.timestampLabel}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isVerified) EmeraldOk else AmberWarn,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = TextSecondary
                 )
             }
-        }
-
-        if (!message.isUser) {
-            IconButton(
-                onClick = { onSpeakText(message.text) },
-                modifier = Modifier
-                    .size(30.dp)
-                    .padding(start = 2.dp)
-                    .testTag("speak_message_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = "Speak message aloud",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
+            if (!message.isUser) {
+                IconButton(
+                    onClick = { onSpeakText(message.text) },
+                    modifier = Modifier.testTag("speak_message_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Speak message aloud",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -154,6 +142,130 @@ fun HudMessageCard(
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextPrimary
                 )
+
+                // Honest Offline Core notice + runtime telemetry (tok/s, latency, battery tier)
+                val meta = message.executionMeta
+                if (!message.isUser && meta != null) {
+                    if (meta.isOfflineDeterministicFallback) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SurfaceVariantTone,
+                            border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Offline Core — not a language model. For conversational AI, download a model.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberWarn,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    val tpsText = meta.tokensPerSec?.let { String.format(Locale.US, "%.1f tok/s", it) }
+                    val latencyText = if (meta.latencyMs > 0L) "${meta.latencyMs} ms" else null
+                    val batteryColor = when (meta.batteryImpact) {
+                        BatteryImpactTier.SMALL -> EmeraldOk
+                        BatteryImpactTier.MEDIUM -> AmberWarn
+                        BatteryImpactTier.LARGE -> RoseDeny
+                    }
+                    if (tpsText != null || latencyText != null || !meta.isOfflineDeterministicFallback) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (tpsText != null) {
+                                Surface(shape = RoundedCornerShape(8.dp), color = GraphiteSurface, border = BorderStroke(1.dp, CardBorder)) {
+                                    Text(tpsText, style = MaterialTheme.typography.labelSmall, color = SapphireBright, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                            if (latencyText != null) {
+                                Surface(shape = RoundedCornerShape(8.dp), color = GraphiteSurface, border = BorderStroke(1.dp, CardBorder)) {
+                                    Text(latencyText, style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                            Surface(shape = RoundedCornerShape(8.dp), color = GraphiteSurface, border = BorderStroke(1.dp, batteryColor.copy(alpha = 0.55f))) {
+                                Text(
+                                    text = "PWR: ${meta.batteryImpact.label.uppercase(Locale.US)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = batteryColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Retry affordance on inference timeout
+                if (!message.isUser && message.canRetryTimeout && !message.retryPrompt.isNullOrBlank() && onRetryPrompt != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onRetryPrompt(message.retryPrompt) },
+                        border = BorderStroke(1.dp, RoseDeny),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDeny, containerColor = ErrorContainerTone),
+                        modifier = Modifier.testTag("retry_timeout_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retry Request")
+                    }
+                }
+
+                // Collapsed "Show plan" toggle for AgentLoop Plan -> Act -> Observe -> Reflect trace
+                val trace = message.agentTrace
+                if (!message.isUser && trace != null && trace.steps.isNotEmpty()) {
+                    var planExpanded by remember(message.id) { mutableStateOf(false) }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        onClick = { planExpanded = !planExpanded },
+                        shape = RoundedCornerShape(8.dp),
+                        color = GraphiteSurface,
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("toggle_agent_plan_${message.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (planExpanded) "Hide plan (${trace.totalToolCalls}/5 tools)" else "Show plan (${trace.totalToolCalls}/5 tools)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SapphireBright,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Icon(
+                                    imageVector = if (planExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = if (planExpanded) "Collapse plan trace" else "Expand plan trace",
+                                    tint = SapphireBright,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (planExpanded) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                trace.steps.forEach { step ->
+                                    val phaseColor = when (step.phase) {
+                                        "PLAN" -> SapphireBright
+                                        "ACT" -> AmberWarn
+                                        "OBSERVE" -> if (step.succeeded) EmeraldOk else RoseDeny
+                                        else -> TextSecondary
+                                    }
+                                    Text(
+                                        text = "${step.index}. [${step.phase}${if (step.isRetry) ":RETRY" else ""}] ${step.detail}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = phaseColor,
+                                        modifier = Modifier.padding(vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Natural English Coaching Tip
                 message.coachingTip?.let { tip ->
@@ -201,20 +313,21 @@ fun HudMessageCard(
                     BreathingGuide()
                 }
 
-                // Real-Time Web Search Grounding Links
+                // Real-Time Web Search Grounding Links with [1]/[2] citation indices
                 if (message.groundingLinks.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "VERIFIED SOURCES",
+                        text = "SOURCES",
                         style = MaterialTheme.typography.labelSmall,
                         color = SapphireBright
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.padding(top = 4.dp)
                     ) {
-                        message.groundingLinks.forEach { link ->
+                        message.groundingLinks.forEachIndexed { idx, link ->
+                            val badgeNum = if (link.citationIndex > 0) link.citationIndex else (idx + 1)
                             AssistChip(
                                 onClick = {
                                     if (link.uri.startsWith("https://") || link.uri.startsWith("http://")) {
@@ -226,13 +339,13 @@ fun HudMessageCard(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = "Open source link",
+                                        contentDescription = "Open source $badgeNum",
                                         modifier = Modifier.size(14.dp)
                                     )
                                 },
                                 label = {
                                     Text(
-                                        text = link.title.take(34),
+                                        text = "[$badgeNum] ${link.title.take(30)}",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
@@ -382,19 +495,22 @@ private fun renderCleanStyledText(
     return androidx.compose.ui.text.buildAnnotatedString {
         val cleaned = raw
             .replace(Regex("^#{1,4}\\s+", RegexOption.MULTILINE), "")
-            .replace("```kotlin", "")
-            .replace("```python", "")
-            .replace("```javascript", "")
-            .replace("```", "")
-        val boldRegex = Regex("\\*\\*(.+?)\\*\\*")
+            .replace(Regex("```[a-zA-Z0-9_+#-]*\\n?"), "")
+        val styleRegex = Regex("\\*\\*(.+?)\\*\\*|(?<!\\*)\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?!\\*)")
         var lastIndex = 0
-        for (match in boldRegex.findAll(cleaned)) {
+        for (match in styleRegex.findAll(cleaned)) {
             if (match.range.first > lastIndex) {
                 append(cleaned.substring(lastIndex, match.range.first).replace("`", ""))
             }
-            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold, color = highlightColor))
-            append(match.groupValues[1].replace("`", ""))
-            pop()
+            if (match.groups[1] != null) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold, color = highlightColor))
+                append(match.groupValues[1].replace("`", ""))
+                pop()
+            } else if (match.groups[2] != null) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic))
+                append(match.groupValues[2].replace("`", ""))
+                pop()
+            }
             lastIndex = match.range.last + 1
         }
         if (lastIndex < cleaned.length) {

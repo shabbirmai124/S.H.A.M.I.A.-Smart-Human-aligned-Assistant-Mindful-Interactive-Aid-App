@@ -24,8 +24,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.shamia.assistant.BuildConfig
 import com.shamia.assistant.engine.OnDeviceLlmEngine
-import com.shamia.assistant.model.AppThemeMode
 import com.shamia.assistant.ui.ShamiaHudScreen
 import com.shamia.assistant.ui.ShamiaViewModel
 import com.shamia.assistant.ui.theme.ShamiaTheme
@@ -43,19 +43,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .penaltyLog()
+                    .build()
+            )
+            android.os.StrictMode.setVmPolicy(
+                android.os.StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectActivityLeaks()
+                    .penaltyLog()
+                    .build()
+            )
+        }
         enableEdgeToEdge()
         setContent {
             val vm: ShamiaViewModel = viewModel()
             val uiState by vm.ui.collectAsStateWithLifecycle()
             val context = LocalContext.current
             val view = LocalView.current
-            val isLight = uiState.themeMode == AppThemeMode.LIGHT
+            // Dark-only in v1 for guaranteed WCAG AA contrast
+            val isLight = false
             var pendingHandsFreeRequest by remember { mutableStateOf(false) }
 
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = isLight
-                controller.isAppearanceLightNavigationBars = isLight
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
             }
 
             LaunchedEffect(uiState.windowBrightnessPct, uiState.screenTorchActive) {
@@ -110,6 +128,9 @@ class MainActivity : ComponentActivity() {
                     } else {
                         vm.toggleVoiceListening(onFallbackToSystemVoiceDialog = launchFallbackVoiceDialog)
                     }
+                } else {
+                    vm.onMicPermissionDenied()
+                    launchFallbackVoiceDialog()
                 }
             }
 

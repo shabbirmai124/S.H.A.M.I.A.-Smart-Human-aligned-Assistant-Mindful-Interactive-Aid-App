@@ -117,7 +117,7 @@ fun NewChatModelDialog(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${spec.ollamaTag ?: spec.cloudModelId} · ${spec.params} · ${if (safe) "Safe" else "High RAM"}",
+                                            text = "${spec.ollamaTag ?: if (spec.isBuiltInOffline) "offline-core" else spec.id} · ${spec.params} · ${if (safe) "Safe" else "High RAM"}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (safe) EmeraldOk else AmberWarn
                                         )

@@ -4,11 +4,14 @@ import android.app.Application
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.shamia.assistant.engine.AgentLoop
 import com.shamia.assistant.engine.DeviceExecutor
 import com.shamia.assistant.engine.DeviceTelemetryMonitor
 import com.shamia.assistant.engine.EarconKind
 import com.shamia.assistant.engine.IntentEngine
+import com.shamia.assistant.engine.MemoryStore
 import com.shamia.assistant.engine.ModelBackgroundHub
 import com.shamia.assistant.engine.ModelCatalog
 import com.shamia.assistant.engine.ModelDownloadManager
@@ -36,6 +39,7 @@ import com.shamia.assistant.model.UserIdentityProfile
 import com.shamia.assistant.model.VoiceGender
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,14 +50,26 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
-class ShamiaViewModel(application: Application) : AndroidViewModel(application) {
+class ShamiaViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle
+) : AndroidViewModel(application) {
     private val store = RoutineSyllabusStore(application)
+    private val memoryStore = MemoryStore(application)
     private val telemetryMonitor = DeviceTelemetryMonitor(application)
     val voiceEngine = VoiceAssistantEngine(application)
 
     private val _ui = MutableStateFlow(ShamiaUiState(clockLabel = clockFormat()))
     val ui: StateFlow<ShamiaUiState> = _ui.asStateFlow()
+
+    val draftInput: StateFlow<String> = savedStateHandle.getStateFlow(KEY_DRAFT_INPUT, "")
+
+    private val idSeq = AtomicLong(1L)
+    private fun nextId(prefix: String): String = "$prefix-${System.currentTimeMillis()}-${idSeq.getAndIncrement()}"
 
     private var generationJob: Job? = null
     private var modelSwitchJob: Job? = null
@@ -67,14 +83,18 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
             val loadedControls = store.loadControls()
             val realDnd = DeviceExecutor.readSystemDndEnabled(application)
             val controls = if (realDnd != null) loadedControls.copy(dnd = realDnd) else loadedControls
-            val selectedModelId = store.loadSelectedModelId()
+            val restoredModelId = savedStateHandle.get<String>(KEY_SELECTED_MODEL_ID)
+            val selectedModelId = restoredModelId ?: store.loadSelectedModelId()
             val customModels = store.loadCustomModels()
             val allModels = ModelCatalog.CATALOG + customModels
             val recommended = ModelDownloadManager.recommendSafeDefaultModel(hardware, allModels)
             val savedSpec = allModels.find { it.id == selectedModelId } ?: recommended
-            val initialSession = "session-${System.currentTimeMillis()}"
+            val initialSession = savedStateHandle.get<String>(KEY_CHAT_SESSION_ID)
+                ?: "session-${System.currentTimeMillis()}"
+            savedStateHandle[KEY_SELECTED_MODEL_ID] = savedSpec.id
+            savedStateHandle[KEY_CHAT_SESSION_ID] = initialSession
             val initialGender = VoiceGender.entries.firstOrNull { it.name == store.loadVoiceGender() } ?: VoiceGender.FEMALE
-            val initialTheme = AppThemeMode.entries.firstOrNull { it.name == store.loadThemeMode() } ?: AppThemeMode.DARK
+            val initialTheme = AppThemeMode.DARK
             val soundEnabled = store.loadInteractionSoundEnabled()
             voiceEngine.setInteractionSoundEnabled(soundEnabled)
 
@@ -85,6 +105,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
             store.saveInstalledModelIds(verifiedInstalled)
             ModelBackgroundHub.syncInitialPartials(application, allModels.map { it.id })
             val bgNow = ModelBackgroundHub.state.value
+            val loadedMemories = runCatching { memoryStore.listMemories() }.getOrDefault(emptyList())
 
             _ui.update {
                 it.copy(
@@ -96,6 +117,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
                     syllabus = store.loadSyllabus(),
                     tasks = store.loadTasks(),
                     notes = store.loadNotes(),
+                    memoryEntries = loadedMemories,
                     controls = controls,
                     permissions = store.loadPermissions(),
                     customModels = customModels,
@@ -147,17 +169,33 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         }
                     }
+                },
+                onTtsInitFailed = { errMsg ->
+                    _ui.update {
+                        it.copy(
+                            ttsAvailable = false,
+                            voiceReplyEnabled = false,
+                            statusBanner = errMsg
+                        )
+                    }
                 }
             )
         }
 
+        // Surface GPU->CPU fallback and OOM guard events directly to the user
+        viewModelScope.launch {
+            OnDeviceLlmEngine.fallbackEvents.collect { msg ->
+                _ui.update { it.copy(statusBanner = msg) }
+            }
+        }
+
         // Stay continuously synchronized with process-scoped background downloads, RAM preloading & live hardware telemetry
         viewModelScope.launch {
+            var lastRamId: String? = null
+            var lastInstalledCount = -1
             ModelBackgroundHub.state.collect { bg ->
-                val liveHw = OpenSourceAiRepository.detectHardware(application)
                 _ui.update { cur ->
                     cur.copy(
-                        hardware = liveHw,
                         modelDownloadProgress = bg.downloadProgress,
                         partialDownloadPercents = bg.partialPercents,
                         modelDownloadErrors = bg.downloadErrors,
@@ -166,6 +204,14 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
                         loadingInRamModelId = bg.loadingInRamModelId,
                         loadedBackendLabel = bg.loadedBackendLabel
                     )
+                }
+                if (bg.loadedInRamModelId != lastRamId || bg.newlyInstalledModelIds.size != lastInstalledCount) {
+                    lastRamId = bg.loadedInRamModelId
+                    lastInstalledCount = bg.newlyInstalledModelIds.size
+                    launch(Dispatchers.IO) {
+                        val liveHw = OpenSourceAiRepository.detectHardware(application)
+                        _ui.update { it.copy(hardware = liveHw) }
+                    }
                 }
             }
         }
@@ -195,16 +241,18 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         activeSpec: OpenSourceModelSpec,
         sessionId: String
     ): HudMessage {
-        val addr = identity.addressAs.trim().ifEmpty { "Sir" }
+        val addr = identity.addressAs.trim()
+        val greeting = if (addr.isNotEmpty()) "Good to see you, $addr. How can I help today?"
+        else "Good to see you. How can I help today?"
         return HudMessage(
             id = "welcome-$sessionId",
             isUser = false,
             sessionId = sessionId,
             modelIdForTurn = activeSpec.id,
-            text = "Good to see you, $addr. How can I help today?",
+            text = greeting,
             timestampLabel = nowLabel(),
             source = MessageSource.OFFLINE_CORE,
-            modelLabel = activeSpec.name
+            modelLabel = activeSpec.shortName
         )
     }
 
@@ -213,6 +261,21 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     private fun appendMessage(msg: HudMessage) = _ui.update { it.copy(messages = (it.messages + msg).takeLast(80)) }
 
     fun clearBanner() = _ui.update { it.copy(statusBanner = null) }
+
+    fun updateDraftInput(text: String) {
+        savedStateHandle[KEY_DRAFT_INPUT] = text
+    }
+
+    fun onMicPermissionDenied() {
+        _ui.update {
+            it.copy(
+                coreState = CoreVisualState.IDLE,
+                handsFreeVoiceMode = false,
+                liveTranscript = "",
+                statusBanner = "Mic denied — using system voice input."
+            )
+        }
+    }
 
     fun stopGeneration() {
         val activeMsgId = streamingMessageId
@@ -266,6 +329,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         voiceEngine.stopSpeaking()
         val chosen = _ui.value.allModels.find { it.id == modelId } ?: _ui.value.selectedModel
         store.saveSelectedModelId(chosen.id)
+        savedStateHandle[KEY_SELECTED_MODEL_ID] = chosen.id
         ModelBackgroundHub.cancelStalePreload(exceptModelId = chosen.id)
         val hasLocalWeights = chosen.isBuiltInOffline || OnDeviceLlmEngine.hasRealLocalWeights(getApplication(), chosen.id)
         modelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -275,6 +339,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val freshSession = "session-${System.currentTimeMillis()}"
+        savedStateHandle[KEY_CHAT_SESSION_ID] = freshSession
         _ui.update {
             it.copy(
                 chatSessionId = freshSession,
@@ -298,6 +363,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         streamingMessageId = null
         voiceEngine.stopSpeaking()
         store.saveSelectedModelId(chosen.id)
+        savedStateHandle[KEY_SELECTED_MODEL_ID] = chosen.id
         ModelBackgroundHub.cancelStalePreload(exceptModelId = chosen.id)
         val hasLocalWeights = chosen.isBuiltInOffline || OnDeviceLlmEngine.hasRealLocalWeights(getApplication(), chosen.id)
         modelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -334,7 +400,8 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         val text = rawText.trim()
         if (text.isEmpty()) return
         val state = _ui.value
-        val addr = state.identity.addressAs.ifBlank { "Sir" }
+        val addr = state.identity.addressAs.trim()
+        val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
         val activeSpec = state.selectedModel
         val currentSession = state.chatSessionId
 
@@ -343,7 +410,7 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
 
         appendMessage(
             HudMessage(
-                id = "u-${System.currentTimeMillis()}",
+                id = nextId("u"),
                 isUser = true,
                 text = text,
                 timestampLabel = nowLabel(),
@@ -353,17 +420,10 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         val lowerPrompt = text.lowercase(Locale.US)
-        if (Regex("\\b(white\\s+(?:theme|mode|background|color)|light\\s+(?:theme|mode)|google\\s+white)\\b").containsMatchIn(lowerPrompt)) {
-            setThemeMode(AppThemeMode.LIGHT)
-            val reply = "Switched to Google White light mode, $addr."
-            appendMessage(HudMessage("a-${System.currentTimeMillis()}", false, reply, nowLabel(), currentSession, activeSpec.id, ConversationalIntent.DEVICE_ACTION, MessageSource.OFFLINE_CORE, activeSpec.name))
-            if (_ui.value.voiceReplyEnabled) voiceEngine.speak(reply)
-            return
-        }
-        if (Regex("\\b(dark\\s+(?:theme|mode|background)|obsidian\\s+(?:theme|mode|dark)|black\\s+background)\\b").containsMatchIn(lowerPrompt)) {
-            setThemeMode(AppThemeMode.DARK)
-            val reply = "Switched back to Obsidian Dark mode, $addr."
-            appendMessage(HudMessage("a-${System.currentTimeMillis()}", false, reply, nowLabel(), currentSession, activeSpec.id, ConversationalIntent.DEVICE_ACTION, MessageSource.OFFLINE_CORE, activeSpec.name))
+        if (Regex("\\b(white\\s+(?:theme|mode|background|color)|light\\s+(?:theme|mode)|google\\s+white|dark\\s+(?:theme|mode))\\b").containsMatchIn(lowerPrompt)) {
+            val reply = "Dark theme only in v1 to preserve verified WCAG AA contrast."
+            appendMessage(HudMessage(nextId("a"), false, reply, nowLabel(), currentSession, activeSpec.id, ConversationalIntent.DEVICE_ACTION, MessageSource.OFFLINE_CORE, activeSpec.name))
+            _ui.update { it.copy(statusBanner = reply) }
             if (_ui.value.voiceReplyEnabled) voiceEngine.speak(reply)
             return
         }
@@ -382,12 +442,12 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
             handleMemoryMutation(local.memoryMutation)
             val action = local.proposedAction
             if (action != null) {
-                stageOrExecuteAction(action, local.replyText ?: "Ready, $addr.")
+                stageOrExecuteAction(action, local.replyText ?: "Ready$addrSuffix.")
             } else {
-                val reply = local.replyText ?: "Done, $addr."
+                val reply = local.replyText ?: "Done$addrSuffix."
                 appendMessage(
                     HudMessage(
-                        id = "a-${System.currentTimeMillis()}",
+                        id = nextId("a"),
                         isUser = false,
                         text = reply,
                         timestampLabel = nowLabel(),
@@ -407,11 +467,17 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         val intent = IntentEngine.detectConversationalIntent(text)
         val shouldSearch = state.useResearch
         val isolatedHistory = _ui.value.messages
-            .filter { it.sessionId == currentSession && it.modelIdForTurn == activeSpec.id && !it.id.startsWith("welcome-") }
+            .filter {
+                it.sessionId == currentSession &&
+                    it.modelIdForTurn == activeSpec.id &&
+                    !it.id.startsWith("welcome-") &&
+                    it.text != "Response stopped." &&
+                    it.text != "Thinking..."
+            }
             .dropLast(1)
 
         generationJob?.cancel()
-        val msgId = "a-${System.currentTimeMillis()}"
+        val msgId = nextId("a")
         streamingMessageId = msgId
 
         appendMessage(
@@ -429,37 +495,54 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         )
         _ui.update { it.copy(coreState = CoreVisualState.THINKING, isGenerating = true) }
 
-        // Only silently auto-download compact (<= 550 MB) ungated models when generous free storage (>= 2 GB) is available
-        // so large 1.5 GB+ models never fill up phone storage unexpectedly in the background.
-        val isCompactDirectUngated = !activeSpec.isBuiltInOffline &&
-            activeSpec.minRamGb <= 2 &&
-            activeSpec.hfRepo?.startsWith("litert-community/", ignoreCase = true) == true &&
-            !activeSpec.id.contains("gemma") && !activeSpec.id.contains("llama")
-        val hasGenerousStorage = getApplication<Application>().filesDir.usableSpace >= 2_000_000_000L
-        if (isCompactDirectUngated &&
-            hasGenerousStorage &&
-            state.telemetry.isOnline &&
-            !state.installedModelIds.contains(activeSpec.id) &&
-            !state.modelDownloadProgress.containsKey(activeSpec.id) &&
-            !state.modelDownloadErrors.containsKey(activeSpec.id) &&
-            ModelDownloadManager.isSafeForLocalInstall(activeSpec, state.hardware)
-        ) {
-            ShamiaStateDelegates.installOrRemoveModel(
-                app = getApplication(),
-                scope = viewModelScope,
-                ui = _ui,
-                store = store,
-                modelId = activeSpec.id,
-                silent = true
-            )
-        }
-
         // Cancel any stale preload for a different model so the user's answer never waits behind an old model
         ModelBackgroundHub.cancelStalePreload(exceptModelId = activeSpec.id)
 
         generationJob = viewModelScope.launch(Dispatchers.IO) {
-            val activeTasks = _ui.value.tasks.filter { !it.completed }.map { it.title }
+            // Plan -> Act -> Observe -> Reflect agent loop with 5-call cap & 1-retry reflection
+            val (planSteps, toolCalls) = AgentLoop.planFromPrompt(text, shouldSearch)
+            val loopResult = if (toolCalls.isNotEmpty()) {
+                AgentLoop.executeLoop(
+                    planSteps = planSteps,
+                    initialCalls = toolCalls,
+                    notesProvider = { _ui.value.notes },
+                    onCreateNote = { content ->
+                        addNote(content)
+                        addMemory(content, "Note")
+                    },
+                    webSearchEnabled = shouldSearch
+                )
+            } else {
+                AgentLoop.executeLoop(
+                    planSteps = planSteps,
+                    initialCalls = emptyList(),
+                    notesProvider = { _ui.value.notes },
+                    onCreateNote = { content -> addNote(content) },
+                    webSearchEnabled = shouldSearch
+                )
+            }
+            loopResult.proposedActions.forEach { proposed ->
+                stageOrExecuteAction(proposed, "Agent requested ${proposed.title}.")
+            }
+
+            // 16ms frame-paced streaming token batching via CONFLATED Channel
+            val tokenChannel = Channel<String>(Channel.CONFLATED)
             var streamedNatively = false
+            val flushJob = launch {
+                for (latestPartial in tokenChannel) {
+                    if (!isActive) break
+                    _ui.update { s ->
+                        s.copy(
+                            messages = s.messages.map { m ->
+                                if (m.id == msgId) m.copy(text = "$latestPartial ▍") else m
+                            }
+                        )
+                    }
+                    delay(16L)
+                }
+            }
+
+            val activeTasks = _ui.value.tasks.filter { !it.completed }.map { it.title }
             val result = if (_ui.value.ensembleEnabled) {
                 OpenSourceAiRepository.runEnsembleLocalAndWeb(
                     context = getApplication(),
@@ -508,20 +591,18 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
                     },
                     onStreamToken = { partialText ->
                         streamedNatively = true
-                        if (isActive) {
-                            _ui.update { s ->
-                                s.copy(
-                                    messages = s.messages.map { m ->
-                                        if (m.id == msgId) m.copy(text = "$partialText ▍") else m
-                                    }
-                                )
-                            }
-                        }
+                        tokenChannel.trySend(partialText)
                     }
                 )
             }
+            tokenChannel.close()
+            flushJob.join()
 
-            val (cleanText, extractedTip) = ShamiaPrompts.extractCoachingTip(result.replyText)
+            val baseReplyText = if (loopResult.observations.isNotEmpty() && result.executionMeta.isOfflineDeterministicFallback) {
+                loopResult.observations.joinToString("\n\n") + "\n\n" + result.replyText
+            } else result.replyText
+
+            val (cleanText, extractedTip) = ShamiaPrompts.extractCoachingTip(baseReplyText)
             val fallbackTip = if (extractedTip == null && intent == ConversationalIntent.ENGLISH_TUTOR) {
                 OfflineCompanion.generateReply(text, addr, _ui.value.identity.fullName, _ui.value.routine, _ui.value.syllabus, activeSpec).coachingTip
             } else extractedTip
@@ -568,7 +649,10 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
                                 executionMeta = result.executionMeta,
                                 coachingTip = fallbackTip,
                                 showBreathingGuide = intent == ConversationalIntent.MENTAL_SUPPORT,
-                                groundingLinks = result.groundingLinks
+                                groundingLinks = result.groundingLinks,
+                                agentTrace = loopResult.trace,
+                                canRetryTimeout = result.timedOut,
+                                retryPrompt = if (result.timedOut) text else null
                             )
                         } else m
                     }
@@ -590,25 +674,26 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun stageOrExecuteAction(action: PendingAction, promptText: String, showModalOnAsk: Boolean = false) {
         val policy = IntentEngine.evaluatePermission(_ui.value.permissions, action.capability)
-        val addr = _ui.value.identity.addressAs.ifBlank { "Sir" }
+        val addr = _ui.value.identity.addressAs.trim()
+        val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
         val sessionId = _ui.value.chatSessionId
 
         when (policy) {
             PermissionPolicy.DENY -> {
-                val blockedText = "Blocked by Permission Vault (${action.capability.label} is Deny), $addr."
+                val blockedText = "Blocked by Permission Vault (${action.capability.label} is Deny)$addrSuffix."
                 appendMessage(
-                    HudMessage("a-${System.currentTimeMillis()}", false, blockedText, nowLabel(), sessionId, source = MessageSource.PERMISSION_GATE, pendingAction = action.copy(status = ActionStatus.BLOCKED))
+                    HudMessage(nextId("a"), false, blockedText, nowLabel(), sessionId, source = MessageSource.PERMISSION_GATE, pendingAction = action.copy(status = ActionStatus.BLOCKED))
                 )
                 _ui.update { it.copy(statusBanner = blockedText) }
             }
             PermissionPolicy.ALWAYS -> {
                 val execMsg = runApprovedAction(action)
-                appendMessage(HudMessage("a-${System.currentTimeMillis()}", false, execMsg, nowLabel(), sessionId, source = MessageSource.PERMISSION_GATE, pendingAction = action.copy(status = ActionStatus.APPROVED)))
+                appendMessage(HudMessage(nextId("a"), false, execMsg, nowLabel(), sessionId, source = MessageSource.PERMISSION_GATE, pendingAction = action.copy(status = ActionStatus.APPROVED)))
                 _ui.update { it.copy(statusBanner = execMsg) }
                 if (_ui.value.voiceReplyEnabled) voiceEngine.speak(execMsg)
             }
             PermissionPolicy.ASK -> {
-                val msgId = "a-${System.currentTimeMillis()}"
+                val msgId = nextId("a")
                 val stagedAction = action.copy(status = ActionStatus.PENDING)
                 _ui.update {
                     it.copy(
@@ -628,11 +713,17 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
             }.takeIf { it >= 0 } ?: 0
             startTrackByIndex(idx)
         }
-        if (action.type == DeviceActionType.SET_ALARM) scheduleCountdownAlarm(action.numericValue.coerceAtLeast(1), action.title)
+        if (action.type == DeviceActionType.SET_ALARM) {
+            val mins = action.numericValue.coerceAtLeast(1)
+            val durationMs = if (action.durationMillis > 0L) action.durationMillis else mins * 60_000L
+            scheduleCountdownAlarm(mins, action.title, durationMs)
+        }
         return DeviceExecutor.execute(
             context = getApplication(),
             action = action,
             currentControls = _ui.value.controls,
+            policies = _ui.value.permissions,
+            userConfirmed = true,
             onControlsUpdated = { updated -> store.saveControls(updated); _ui.update { it.copy(controls = updated) } },
             onBrightnessRequested = { pct -> _ui.update { it.copy(windowBrightnessPct = pct) } },
             onScreenTorchRequested = { on -> _ui.update { it.copy(screenTorchActive = on) } }
@@ -651,8 +742,14 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     private fun resolvePendingAction(messageId: String, phoneOverride: String?, setAlways: Boolean) {
         val msg = _ui.value.messages.find { it.id == messageId }
         val baseAction = msg?.pendingAction ?: _ui.value.pendingModalAction?.takeIf { it.first == messageId }?.second ?: return
-        val resolvedTarget = if (baseAction.type == DeviceActionType.DIAL_CONTACT && !phoneOverride.isNullOrBlank()) {
-            IntentEngine.validatePhoneNumber(phoneOverride) ?: phoneOverride
+        val resolvedTarget = if (baseAction.type == DeviceActionType.DIAL_CONTACT) {
+            val candidate = if (!phoneOverride.isNullOrBlank()) phoneOverride else baseAction.targetValue
+            val valid = IntentEngine.validatePhoneNumber(candidate)
+            if (valid == null) {
+                _ui.update { it.copy(statusBanner = "Please enter a valid phone number (3–15 digits) before approving the call.") }
+                return
+            }
+            valid
         } else baseAction.targetValue
         val finalAction = baseAction.copy(targetValue = resolvedTarget)
         if (setAlways) setPermissionPolicy(finalAction.capability, PermissionPolicy.ALWAYS)
@@ -671,27 +768,39 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     fun denyAction(messageId: String) {
         val msg = _ui.value.messages.find { it.id == messageId }
         val action = msg?.pendingAction ?: _ui.value.pendingModalAction?.takeIf { it.first == messageId }?.second ?: return
-        val addr = _ui.value.identity.addressAs.ifBlank { "Sir" }
+        val addr = _ui.value.identity.addressAs.trim()
+        val addrSuffix = if (addr.isNotEmpty()) ", $addr" else ""
         _ui.update { state ->
             state.copy(
                 coreState = CoreVisualState.IDLE,
                 pendingModalAction = if (state.pendingModalAction?.first == messageId) null else state.pendingModalAction,
-                statusBanner = "Action cancelled cleanly, $addr.",
+                statusBanner = "Action cancelled cleanly$addrSuffix.",
                 messages = state.messages.map { if (it.id == messageId) it.copy(pendingAction = action.copy(status = ActionStatus.DENIED)) else it }
             )
         }
     }
 
-    fun scheduleCountdownAlarm(minutes: Int, label: String = "S.H.A.M.I.A. Focus Timer") {
-        val id = "alm-${System.currentTimeMillis()}"
-        val triggerAt = System.currentTimeMillis() + minutes * 60_000L
-        _ui.update { it.copy(alarms = listOf(AlarmItem(id, label, minutes, triggerAt, true)) + it.alarms, statusBanner = "Alarm set for $minutes minute(s).") }
+    fun scheduleCountdownAlarm(
+        minutes: Int,
+        label: String = "S.H.A.M.I.A. Focus Timer",
+        durationMillis: Long = minutes * 60_000L
+    ) {
+        val safeDurationMs = durationMillis.coerceAtLeast(1_000L)
+        val displayMins = ((safeDurationMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+        val id = nextId("alm")
+        val triggerAt = System.currentTimeMillis() + safeDurationMs
+        val banner = if (safeDurationMs < 60_000L) {
+            "Timer set for ${safeDurationMs / 1000L} second(s)."
+        } else {
+            "Alarm set for $displayMins minute(s)."
+        }
+        _ui.update { it.copy(alarms = listOf(AlarmItem(id, label, displayMins, triggerAt, true)) + it.alarms, statusBanner = banner) }
         viewModelScope.launch {
-            delay(minutes * 60_000L)
+            delay(safeDurationMs)
             val current = _ui.value.alarms.find { it.id == id }
             if (current != null && current.active) {
                 voiceEngine.playAlarmChime()
-                appendMessage(HudMessage("alm-fire-${System.currentTimeMillis()}", false, "Alarm chime complete ($label), ${_ui.value.identity.addressAs}.", nowLabel(), _ui.value.chatSessionId))
+                appendMessage(HudMessage(nextId("alm-fire"), false, "Alarm chime complete ($label), ${_ui.value.identity.addressAs}.", nowLabel(), _ui.value.chatSessionId))
                 _ui.update { state -> state.copy(alarms = state.alarms.map { if (it.id == id) it.copy(active = false) else it }) }
             }
         }
@@ -788,16 +897,15 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleThemeMode() {
-        val next = if (_ui.value.themeMode == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
-        setThemeMode(next)
+        _ui.update { it.copy(themeMode = AppThemeMode.DARK, statusBanner = "Dark theme only in v1.") }
     }
 
     fun setThemeMode(mode: AppThemeMode) {
-        store.saveThemeMode(mode.name)
+        store.saveThemeMode(AppThemeMode.DARK.name)
         _ui.update {
             it.copy(
-                themeMode = mode,
-                statusBanner = "Theme switched to ${mode.label}."
+                themeMode = AppThemeMode.DARK,
+                statusBanner = if (mode == AppThemeMode.LIGHT) "Dark theme only in v1 for WCAG AA contrast." else null
             )
         }
     }
@@ -819,10 +927,11 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     fun setVoiceGender(gender: VoiceGender) {
         store.saveVoiceGender(gender.name)
         voiceEngine.setVoiceGender(gender)
-        val addr = _ui.value.identity.addressAs.ifBlank { "Sir" }
-        _ui.update { it.copy(voiceGender = gender, statusBanner = "Clear Natural Voice set to ${gender.label}.") }
+        val addr = _ui.value.identity.addressAs.trim()
+        val greeting = if (addr.isNotEmpty()) "Hello $addr, " else "Hello, "
+        _ui.update { it.copy(voiceGender = gender, statusBanner = "Voice set to ${gender.label}.") }
         if (_ui.value.voiceReplyEnabled) {
-            voiceEngine.speak("Hello $addr, my ${gender.label.lowercase()} voice is ready.")
+            voiceEngine.speak("${greeting}my ${gender.label.lowercase(Locale.US)} voice is ready.")
         }
     }
 
@@ -866,18 +975,37 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         ShamiaStateDelegates.installOrRemoveVoice(getApplication(), viewModelScope, _ui, store, voiceId)
 
     fun addCustomModel(name: String, hfOrOllama: String, minRamGb: Int) {
-        val cleanName = name.trim(); val cleanRepo = hfOrOllama.trim()
-        if (cleanName.isEmpty() || cleanRepo.isEmpty()) return
-        val tag = if (!cleanRepo.contains("/")) cleanRepo else cleanRepo.substringAfterLast("/")
+        val cleanName = name.trim()
+        val rawRepo = hfOrOllama.trim()
+            .removePrefix("https://huggingface.co/")
+            .removePrefix("http://huggingface.co/")
+            .trim('/')
+        if (cleanName.isEmpty() || rawRepo.isEmpty()) return
+        val clampedRam = minRamGb.coerceIn(1, 32)
+        val tag = if (!rawRepo.contains("/")) rawRepo else rawRepo.substringAfterLast("/")
         val spec = OpenSourceModelSpec(
-            id = "custom-${System.currentTimeMillis()}", name = cleanName, provider = "Custom Open Source",
-            params = "Custom", sizeLabel = "${minRamGb}.0 GB Download", minRamGb = minRamGb.coerceIn(1, 32), chipsetNote = "Custom HF / Ollama",
-            hfRepo = if (cleanRepo.contains("/")) cleanRepo else null, ollamaTag = tag, cloudModelId = tag,
-            hfInferenceModelId = if (cleanRepo.contains("/")) cleanRepo else null, summary = "Loaded dynamically ($cleanRepo).", isCustom = true
+            id = nextId("custom"),
+            name = cleanName,
+            provider = "Custom Open Source",
+            params = "Custom",
+            sizeLabel = "${clampedRam}.0 GB Est.",
+            minRamGb = clampedRam,
+            chipsetNote = "Custom HF / Ollama",
+            hfRepo = if (rawRepo.contains("/")) rawRepo else null,
+            ollamaTag = tag,
+            cloudModelId = tag,
+            hfInferenceModelId = if (rawRepo.contains("/")) rawRepo else null,
+            summary = "Added from $rawRepo. Download weights or import a .task/.bin file to run offline.",
+            isCustom = true
         )
-        val updated = _ui.value.customModels + spec; val installed = _ui.value.installedModelIds + spec.id
-        store.saveCustomModels(updated); store.saveInstalledModelIds(installed); store.saveSelectedModelId(spec.id)
-        _ui.update { it.copy(customModels = updated, installedModelIds = installed, selectedModelId = spec.id, statusBanner = "Custom model $cleanName loaded.") }
+        val updated = _ui.value.customModels + spec
+        store.saveCustomModels(updated)
+        _ui.update {
+            it.copy(
+                customModels = updated,
+                statusBanner = "Added $cleanName. Download weights or import a .task/.bin file to run offline."
+            )
+        }
     }
 
     fun toggleEnsembleMember(modelId: String) {
@@ -899,18 +1027,18 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateIdentity(fullName: String, addressAs: String) {
-        val updated = UserIdentityProfile(fullName.trim().ifEmpty { "Md Shabbir Mia" }, addressAs.trim().ifEmpty { "Sir" })
+        val updated = UserIdentityProfile(fullName.trim(), addressAs.trim())
         store.saveIdentity(updated)
+        val greeting = if (updated.addressAs.isNotEmpty()) "Good to see you, ${updated.addressAs}. How can I help today?"
+        else "Good to see you. How can I help today?"
         _ui.update { state ->
             val updatedMessages = state.messages.map { m ->
-                if (m.id.startsWith("welcome-")) {
-                    m.copy(text = "Good to see you, ${updated.addressAs}. How can I help today?")
-                } else m
+                if (m.id.startsWith("welcome-")) m.copy(text = greeting) else m
             }
             state.copy(
                 identity = updated,
                 messages = updatedMessages,
-                statusBanner = "Profile saved for ${updated.fullName} (addressed as ${updated.addressAs})."
+                statusBanner = if (updated.fullName.isNotEmpty()) "Profile saved for ${updated.fullName}." else "Profile updated."
             )
         }
     }
@@ -940,10 +1068,115 @@ class ShamiaViewModel(application: Application) : AndroidViewModel(application) 
         sendMessage("Build a practical step-by-step study plan based on my daily routine [$rStr] and my university syllabus [$sStr].")
     }
 
+    // Tier-2 SQLite Persistent Memory CRUD
+    fun addMemory(content: String, category: String = "General") {
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryStore.addMemory(clean, category)
+            val query = _ui.value.memorySearchQuery
+            val list = if (query.isBlank()) memoryStore.listMemories() else memoryStore.searchMemories(query)
+            _ui.update { it.copy(memoryEntries = list, statusBanner = "Memory saved locally.") }
+        }
+    }
+
+    fun updateMemory(id: Long, content: String, category: String) {
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryStore.updateMemory(id, clean, category)
+            val query = _ui.value.memorySearchQuery
+            val list = if (query.isBlank()) memoryStore.listMemories() else memoryStore.searchMemories(query)
+            _ui.update { it.copy(memoryEntries = list, statusBanner = "Memory updated.") }
+        }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryStore.deleteMemory(id)
+            val query = _ui.value.memorySearchQuery
+            val list = if (query.isBlank()) memoryStore.listMemories() else memoryStore.searchMemories(query)
+            _ui.update { it.copy(memoryEntries = list, statusBanner = "Memory deleted.") }
+        }
+    }
+
+    fun searchMemories(query: String) {
+        _ui.update { it.copy(memorySearchQuery = query) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = if (query.isBlank()) memoryStore.listMemories() else memoryStore.searchMemories(query)
+            _ui.update { it.copy(memoryEntries = list) }
+        }
+    }
+
+    fun exportDataZipToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val memoriesJson = memoryStore.exportAsJson()
+                val vaultJson = store.exportAllAsJson()
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    ZipOutputStream(out).use { zos ->
+                        zos.putNextEntry(ZipEntry("memories.json"))
+                        zos.write(memoriesJson.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                        zos.putNextEntry(ZipEntry("vault_data.json"))
+                        zos.write(vaultJson.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                } ?: error("Could not open export destination stream.")
+            }
+            _ui.update {
+                it.copy(
+                    statusBanner = res.fold(
+                        onSuccess = { "Exported local backup (memories.json + vault_data.json)." },
+                        onFailure = { e -> "Export failed: ${e.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun wipeAllData() {
+        stopGeneration()
+        modelSwitchJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryStore.clearAll()
+            store.wipeAllLocalData()
+            savedStateHandle[KEY_DRAFT_INPUT] = ""
+            val freshSession = "session-${System.currentTimeMillis()}"
+            savedStateHandle[KEY_CHAT_SESSION_ID] = freshSession
+            savedStateHandle[KEY_SELECTED_MODEL_ID] = "offline-core"
+            val defaultIdentity = UserIdentityProfile()
+            val offlineSpec = ModelCatalog.CATALOG.first()
+            _ui.update {
+                ShamiaUiState(
+                    chatSessionId = freshSession,
+                    identity = defaultIdentity,
+                    hardware = it.hardware,
+                    telemetry = it.telemetry,
+                    clockLabel = clockFormat(),
+                    selectedModelId = offlineSpec.id,
+                    installedModelIds = setOf("offline-core"),
+                    permissions = store.loadPermissions(),
+                    messages = listOf(buildWelcomeMessage(defaultIdentity, offlineSpec, freshSession)),
+                    statusBanner = "All local data, notes, tasks, and memories wiped."
+                )
+            }
+        }
+    }
+
     override fun onCleared() {
+        modelSwitchJob?.cancel()
+        generationJob?.cancel()
         OnDeviceLlmEngine.cancelGeneration()
+        memoryStore.close()
         telemetryMonitor.release()
         voiceEngine.release()
         super.onCleared()
+    }
+
+    companion object {
+        const val KEY_SELECTED_MODEL_ID = "selected_model_id"
+        const val KEY_CHAT_SESSION_ID = "chat_session_id"
+        const val KEY_DRAFT_INPUT = "draft_input"
     }
 }

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" width="760" height="440" font-family="Inter, system-ui, -apple-system, sans-serif">
+  <rect width="760" height="440" rx="20" fill="#06090F" stroke="#2E4057" stroke-width="2"/>
+  <text x="28" y="36" fill="#F1F5F9" font-size="18" font-weight="700">Design System Tokens — Dark-Only v1 Instrument Panel</text>
+  <text x="28" y="56" fill="#A8B8CC" font-size="11" font-family="monospace">Zero raw Color(0x...) outside Theme.kt · 4/8dp grid · 8/12/16dp corners · ≥ 48dp touch targets</text>
+
+  <!-- Elevation Tiers -->
+  <text x="28" y="88" fill="#7DD3FC" font-size="12" font-family="monospace" font-weight="700">ELEVATION HIERARCHY</text>
+  <rect x="28" y="100" width="166" height="84" rx="10" fill="#06090F" stroke="#2E4057"/>
+  <text x="44" y="128" fill="#F1F5F9" font-size="12" font-weight="700">background</text>
+  <text x="44" y="148" fill="#A8B8CC" font-size="11" font-family="monospace">#06090F</text>
+  <text x="44" y="168" fill="#34D399" font-size="10" font-family="monospace">18.1:1 onSurface</text>
+
+  <rect x="206" y="100" width="166" height="84" rx="10" fill="#0E1520" stroke="#2E4057"/>
+  <text x="222" y="128" fill="#F1F5F9" font-size="12" font-weight="700">surface</text>
+  <text x="222" y="148" fill="#A8B8CC" font-size="11" font-family="monospace">#0E1520</text>
+  <text x="222" y="168" fill="#34D399" font-size="10" font-family="monospace">16.3:1 onSurface</text>
+
+  <rect x="384" y="100" width="166" height="84" rx="10" fill="#162030" stroke="#2E4057"/>
+  <text x="400" y="128" fill="#F1F5F9" font-size="12" font-weight="700">surfaceElevated</text>
+  <text x="400" y="148" fill="#A8B8CC" font-size="11" font-family="monospace">#162030</text>
+  <text x="400" y="168" fill="#34D399" font-size="10" font-family="monospace">14.4:1 onSurface</text>
+
+  <rect x="562" y="100" width="166" height="84" rx="10" fill="#1F2C40" stroke="#2E4057"/>
+  <text x="578" y="128" fill="#F1F5F9" font-size="12" font-weight="700">surfaceVariant</text>
+  <text x="578" y="148" fill="#A8B8CC" font-size="11" font-family="monospace">#1F2C40</text>
+  <text x="578" y="168" fill="#34D399" font-size="10" font-family="monospace">12.4:1 onSurface</text>
+
+  <!-- Accents -->
+  <text x="28" y="216" fill="#7DD3FC" font-size="12" font-family="monospace" font-weight="700">SEMANTIC &amp; ACCENT DISCIPLINE</text>
+  <rect x="28" y="228" width="110" height="58" rx="8" fill="#38BDF8"/>
+  <text x="83" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Primary</text>
+  <text x="83" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#38BDF8</text>
+
+  <rect x="148" y="228" width="110" height="58" rx="8" fill="#60A5FA"/>
+  <text x="203" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Secondary</text>
+  <text x="203" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#60A5FA</text>
+
+  <rect x="268" y="228" width="110" height="58" rx="8" fill="#A78BFA"/>
+  <text x="323" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Thinking Only</text>
+  <text x="323" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#A78BFA</text>
+
+  <rect x="388" y="228" width="110" height="58" rx="8" fill="#34D399"/>
+  <text x="443" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Success</text>
+  <text x="443" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#34D399</text>
+
+  <rect x="508" y="228" width="110" height="58" rx="8" fill="#FBBF24"/>
+  <text x="563" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Warning</text>
+  <text x="563" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#FBBF24</text>
+
+  <rect x="628" y="228" width="100" height="58" rx="8" fill="#F87171"/>
+  <text x="678" y="253" fill="#06090F" font-size="11" font-weight="700" text-anchor="middle">Error/Stop</text>
+  <text x="678" y="271" fill="#06090F" font-size="10" font-family="monospace" text-anchor="middle">#F87171</text>
+
+  <!-- Typography Scale -->
+  <rect x="28" y="308" width="700" height="106" rx="12" fill="#0E1520" stroke="#2E4057"/>
+  <text x="44" y="334" fill="#7DD3FC" font-size="12" font-family="monospace" font-weight="700">TYPOGRAPHY (2 FAMILIES MAX)</text>
+  <text x="44" y="362" fill="#F1F5F9" font-size="16">SansSerif bodyLarge — 16sp / 24sp line-height (1.5×) for readable chat prose.</text>
+  <text x="44" y="388" fill="#A8B8CC" font-size="12" font-family="monospace">Monospace labelSmall/Medium/Large — 11–13sp for model IDs, tok/s, RAM, GB sizes, timestamps.</text>
+</svg>

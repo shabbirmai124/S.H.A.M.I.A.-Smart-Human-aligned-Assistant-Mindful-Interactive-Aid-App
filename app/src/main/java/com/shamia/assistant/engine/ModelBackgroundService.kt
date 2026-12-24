@@ -205,7 +205,10 @@ object ModelBackgroundHub {
                 }
                 onFinished?.invoke(false, errMsg)
             } finally {
-                activeDownloadJobs.remove(spec.id)
+                val currentJob = coroutineContext[Job]
+                if (currentJob != null) {
+                    activeDownloadJobs.remove(spec.id, currentJob)
+                }
                 stopServiceIfIdle(appCtx)
             }
         }
@@ -246,15 +249,98 @@ object ModelBackgroundHub {
         }
     }
 
+    fun enqueueLocalImport(
+        context: Context,
+        spec: OpenSourceModelSpec,
+        sourceUri: android.net.Uri,
+        onFinished: ((ok: Boolean, message: String) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        if (activeDownloadJobs.containsKey(spec.id)) return
+
+        _state.update { cur ->
+            cur.copy(
+                downloadProgress = cur.downloadProgress + (spec.id to (2 to "Preparing local import...")),
+                downloadErrors = cur.downloadErrors - spec.id,
+                activeTaskLabel = "Importing ${spec.name}",
+                activeTaskProgressPct = 2
+            )
+        }
+        startOrRefreshService(appCtx, "Importing ${spec.name}", 2, force = true)
+
+        val job = appScope.launch {
+            try {
+                val (ok, detailMessage) = ModelDownloadManager.importLocalTaskFile(
+                    context = appCtx,
+                    spec = spec,
+                    sourceUri = sourceUri
+                ) { pct, statusText ->
+                    _state.update { cur ->
+                        cur.copy(
+                            downloadProgress = cur.downloadProgress + (spec.id to (pct to statusText)),
+                            activeTaskLabel = "${spec.name} · $statusText",
+                            activeTaskProgressPct = pct
+                        )
+                    }
+                    startOrRefreshService(appCtx, "${spec.name} · $statusText", pct, force = false)
+                }
+
+                val store = RoutineSyllabusStore(appCtx)
+                if (ok) {
+                    store.saveInstalledModelIds(store.loadInstalledModelIds() + spec.id)
+                    store.saveSelectedModelId(spec.id)
+                }
+
+                _state.update { cur ->
+                    cur.copy(
+                        downloadProgress = cur.downloadProgress - spec.id,
+                        partialPercents = if (ok) cur.partialPercents - spec.id else cur.partialPercents,
+                        downloadErrors = if (ok) cur.downloadErrors - spec.id else cur.downloadErrors + (spec.id to detailMessage),
+                        newlyInstalledModelIds = if (ok) cur.newlyInstalledModelIds + spec.id else cur.newlyInstalledModelIds
+                    )
+                }
+                onFinished?.invoke(ok, detailMessage)
+
+                if (ok) {
+                    runPreloadInternal(appCtx, spec.id, spec.name)
+                }
+            } catch (_: CancellationException) {
+                _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress - spec.id) }
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "Import failed"
+                _state.update { cur ->
+                    cur.copy(
+                        downloadProgress = cur.downloadProgress - spec.id,
+                        downloadErrors = cur.downloadErrors + (spec.id to errMsg)
+                    )
+                }
+                onFinished?.invoke(false, errMsg)
+            } finally {
+                val currentJob = coroutineContext[Job]
+                if (currentJob != null) {
+                    activeDownloadJobs.remove(spec.id, currentJob)
+                }
+                stopServiceIfIdle(appCtx)
+            }
+        }
+        activeDownloadJobs[spec.id] = job
+    }
+
     private suspend fun runPreloadInternal(appCtx: Context, modelId: String, modelName: String) {
         _state.update {
             it.copy(
                 activeTaskLabel = "Loading $modelName into RAM...",
-                activeTaskProgressPct = -1
+                activeTaskProgressPct = -1,
+                downloadErrors = it.downloadErrors - modelId
             )
         }
         startOrRefreshService(appCtx, "Loading $modelName into RAM...", -1, force = true)
-        OnDeviceLlmEngine.preloadModel(appCtx, modelId)
+        val (ok, detail) = OnDeviceLlmEngine.preloadModel(appCtx, modelId)
+        if (!ok && detail.isNotBlank()) {
+            _state.update { cur ->
+                cur.copy(downloadErrors = cur.downloadErrors + (modelId to detail))
+            }
+        }
     }
 
     fun pauseDownload(context: Context, modelId: String) {

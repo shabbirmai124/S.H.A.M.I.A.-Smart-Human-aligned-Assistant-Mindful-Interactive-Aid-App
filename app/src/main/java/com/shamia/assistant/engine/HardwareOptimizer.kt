@@ -101,9 +101,16 @@ object HardwareOptimizer {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(4)
         val soc = detectSocLabel()
         val (thermal, _) = readThermalStatus(context)
-        val label = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        val isEmu = isLikelyEmulator()
+        val label = if (isEmu) {
+            "Emulator (${if (isArm64Device()) "ARM64" else "x86"})"
+        } else {
+            "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
+        }
+        val totalGbFormatted = String.format(java.util.Locale.US, "%.1f", info.totalMem / (1024.0 * 1024.0 * 1024.0))
+        val freeGbFormatted = String.format(java.util.Locale.US, "%.1f", info.availMem / (1024.0 * 1024.0 * 1024.0))
         val tier = if (isLowMem) {
-            "Low-RAM Safe Mode ($availRamMb MB Free · $thermal)"
+            "Low-RAM Safe Mode · $freeGbFormatted GB / $totalGbFormatted GB · $thermal"
         } else {
             "$soc · $thermal · ${if (isArm64Device()) "ARM64" else "x86"}"
         }
