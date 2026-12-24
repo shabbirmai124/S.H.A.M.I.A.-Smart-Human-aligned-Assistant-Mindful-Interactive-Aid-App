@@ -284,7 +284,15 @@ object OfflineCompanion {
             )
         }
 
-        // 11. Coding, Programming & Algorithms Assistance
+        // 11. Curated built-in offline knowledge (must run before generic coding fallback so Python/Kotlin/SQL vs NoSQL resolve properly)
+        lookupBuiltInKnowledge(lower, addr)?.let { builtIn ->
+            return OfflineCompanionReply(
+                intent = ConversationalIntent.GENERAL,
+                text = builtIn
+            )
+        }
+
+        // 12. Coding, Programming & Algorithms Assistance
         if (Regex("\\b(write a program|write code|kotlin|python|javascript|typescript|react|sql|algorithm|binary search|dynamic programming|sorting|api|function|class|bug|debug)\\b", RegexOption.IGNORE_CASE).containsMatchIn(lower)) {
             return OfflineCompanionReply(
                 intent = ConversationalIntent.GENERAL,
@@ -292,19 +300,11 @@ object OfflineCompanion {
             )
         }
 
-        // 12. Writing Emails, Letters, Summaries, or Essays
+        // 13. Writing Emails, Letters, Summaries, or Essays
         if (Regex("\\b(write an? email|draft an? email|cover letter|summarize|summary of|write a message|write a paragraph|essay on)\\b", RegexOption.IGNORE_CASE).containsMatchIn(lower)) {
             return OfflineCompanionReply(
                 intent = ConversationalIntent.GENERAL,
                 text = buildWritingResponse(trimmed, addr, owner)
-            )
-        }
-
-        // 13. Curated built-in offline knowledge (always preferred over noisy raw search fragments)
-        lookupBuiltInKnowledge(lower, addr)?.let { builtIn ->
-            return OfflineCompanionReply(
-                intent = ConversationalIntent.GENERAL,
-                text = builtIn
             )
         }
 

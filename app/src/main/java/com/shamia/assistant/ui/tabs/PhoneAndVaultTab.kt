@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shamia.assistant.engine.IntentEngine
 import com.shamia.assistant.engine.OpenSourceAiRepository
 import com.shamia.assistant.engine.RoutineSyllabusStore
 import com.shamia.assistant.model.DeviceActionType
@@ -123,7 +126,7 @@ fun PhoneAndVaultTab(
                         val next = !state.controls.wifi
                         onStageAction(
                             PendingAction(
-                                id = "ui-wifi-${System.currentTimeMillis()}",
+                                id = IntentEngine.nextActionId("ui-wifi"),
                                 type = DeviceActionType.TOGGLE_WIFI,
                                 capability = PermissionCapability.DEVICE_CONTROL,
                                 title = "${if (next) "Enable" else "Disable"} Wi-Fi",
@@ -143,7 +146,7 @@ fun PhoneAndVaultTab(
                         val next = !state.controls.bluetooth
                         onStageAction(
                             PendingAction(
-                                id = "ui-bt-${System.currentTimeMillis()}",
+                                id = IntentEngine.nextActionId("ui-bt"),
                                 type = DeviceActionType.TOGGLE_BLUETOOTH,
                                 capability = PermissionCapability.DEVICE_CONTROL,
                                 title = "${if (next) "Enable" else "Disable"} Bluetooth",
@@ -168,7 +171,7 @@ fun PhoneAndVaultTab(
                         val next = !state.controls.dnd
                         onStageAction(
                             PendingAction(
-                                id = "ui-dnd-${System.currentTimeMillis()}",
+                                id = IntentEngine.nextActionId("ui-dnd"),
                                 type = DeviceActionType.TOGGLE_DND,
                                 capability = PermissionCapability.DEVICE_CONTROL,
                                 title = "${if (next) "Enable" else "Disable"} DND",
@@ -188,7 +191,7 @@ fun PhoneAndVaultTab(
                         val next = !state.controls.flashlight
                         onStageAction(
                             PendingAction(
-                                id = "ui-torch-${System.currentTimeMillis()}",
+                                id = IntentEngine.nextActionId("ui-torch"),
                                 type = DeviceActionType.TOGGLE_FLASHLIGHT,
                                 capability = PermissionCapability.DEVICE_CONTROL,
                                 title = "${if (next) "Enable" else "Disable"} Torch",
@@ -242,7 +245,7 @@ fun PhoneAndVaultTab(
                                 val pct = brightnessSlider.toInt().coerceIn(10, 100)
                                 onStageAction(
                                     PendingAction(
-                                        id = "ui-bri-${System.currentTimeMillis()}",
+                                        id = IntentEngine.nextActionId("ui-bri"),
                                         type = DeviceActionType.SET_BRIGHTNESS,
                                         capability = PermissionCapability.DEVICE_CONTROL,
                                         title = "Set Brightness to $pct%",
@@ -343,7 +346,9 @@ fun PhoneAndVaultTab(
                             shape = RoundedCornerShape(12.dp),
                             color = CardSlate,
                             border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier.testTag("launch_app_${app.lowercase().replace(" ", "_")}")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("launch_app_${app.lowercase().replace(" ", "_")}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -450,7 +455,7 @@ private fun PhoneToggleTile(
         shape = RoundedCornerShape(14.dp),
         color = if (active) accentColor.copy(alpha = 0.14f) else CardSlate,
         border = BorderStroke(1.dp, if (active) accentColor.copy(alpha = 0.65f) else CardBorder),
-        modifier = modifier
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Row(
             modifier = Modifier

@@ -249,10 +249,16 @@ object AgentToolRegistry {
             }
 
             "set_alarm" -> {
-                val mins = args.getInt("minutes")
-                if (mins !in 1..1440) {
+                val minsLong = when (val raw = args.get("minutes")) {
+                    is Long -> raw
+                    is Int -> raw.toLong()
+                    is Double -> if (raw % 1.0 == 0.0 && raw >= 1.0 && raw <= 1440.0) raw.toLong() else -1L
+                    else -> -1L
+                }
+                if (minsLong !in 1L..1440L) {
                     return ToolCallResult(tool.name, false, "Alarm minutes must be between 1 and 1440.")
                 }
+                val mins = minsLong.toInt()
                 val label = args.optString("label", "S.H.A.M.I.A. Timer").ifBlank { "S.H.A.M.I.A. Timer" }
                 val action = PendingAction(
                     id = IntentEngine.nextActionId("tool-alarm"),

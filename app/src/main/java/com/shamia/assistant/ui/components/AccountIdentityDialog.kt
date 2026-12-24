@@ -53,8 +53,8 @@ fun AccountIdentityDialog(
     onDismiss: () -> Unit,
     onSave: (fullName: String, addressAs: String) -> Unit
 ) {
-    var fullName by remember { mutableStateOf(identity.fullName) }
-    var addressAs by remember { mutableStateOf(identity.addressAs) }
+    var fullName by remember(identity.fullName) { mutableStateOf(identity.fullName) }
+    var addressAs by remember(identity.addressAs) { mutableStateOf(identity.addressAs) }
     val presets = listOf("Friend", "Alex", "Boss", "Partner")
 
     AlertDialog(

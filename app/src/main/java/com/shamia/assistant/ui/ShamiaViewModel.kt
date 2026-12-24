@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,8 +92,10 @@ class ShamiaViewModel(
             val savedSpec = allModels.find { it.id == selectedModelId } ?: recommended
             val initialSession = savedStateHandle.get<String>(KEY_CHAT_SESSION_ID)
                 ?: "session-${System.currentTimeMillis()}"
-            savedStateHandle[KEY_SELECTED_MODEL_ID] = savedSpec.id
-            savedStateHandle[KEY_CHAT_SESSION_ID] = initialSession
+            withContext(Dispatchers.Main.immediate) {
+                savedStateHandle[KEY_SELECTED_MODEL_ID] = savedSpec.id
+                savedStateHandle[KEY_CHAT_SESSION_ID] = initialSession
+            }
             val initialGender = VoiceGender.entries.firstOrNull { it.name == store.loadVoiceGender() } ?: VoiceGender.FEMALE
             val initialTheme = AppThemeMode.DARK
             val soundEnabled = store.loadInteractionSoundEnabled()
@@ -500,7 +503,7 @@ class ShamiaViewModel(
 
         generationJob = viewModelScope.launch(Dispatchers.IO) {
             val canCreateNote = IntentEngine.evaluatePermission(_ui.value.permissions, PermissionCapability.MANAGE_MEMORY) != PermissionPolicy.DENY
-            val cachedWebSearch = if (shouldSearch && _ui.value.telemetry.isOnline) {
+            val cachedWebSearch = if (shouldSearch && _ui.value.telemetry.isOnline && !_ui.value.ensembleEnabled) {
                 com.shamia.assistant.engine.WebSearchClient.searchGoogleAndOpenWeb(text)
             } else null
 
@@ -1126,7 +1129,9 @@ class ShamiaViewModel(
         _ui.update { it.copy(memorySearchQuery = query) }
         viewModelScope.launch(Dispatchers.IO) {
             val list = if (query.isBlank()) memoryStore.listMemories() else memoryStore.searchMemories(query)
-            _ui.update { it.copy(memoryEntries = list) }
+            _ui.update { current ->
+                if (current.memorySearchQuery == query) current.copy(memoryEntries = list) else current
+            }
         }
     }
 
@@ -1159,17 +1164,19 @@ class ShamiaViewModel(
 
     fun wipeAllData() {
         stopGeneration()
+        stopMusic()
         modelSwitchJob?.cancel()
         ModelBackgroundHub.pauseAllDownloads(getApplication())
+        val freshSession = "session-${System.currentTimeMillis()}"
+        savedStateHandle[KEY_DRAFT_INPUT] = ""
+        savedStateHandle[KEY_CHAT_SESSION_ID] = freshSession
+        savedStateHandle[KEY_SELECTED_MODEL_ID] = "offline-core"
         viewModelScope.launch(Dispatchers.IO) {
             memoryStore.clearAll()
             store.wipeAllLocalData()
-            savedStateHandle[KEY_DRAFT_INPUT] = ""
-            val freshSession = "session-${System.currentTimeMillis()}"
-            savedStateHandle[KEY_CHAT_SESSION_ID] = freshSession
-            savedStateHandle[KEY_SELECTED_MODEL_ID] = "offline-core"
             val defaultIdentity = UserIdentityProfile()
             val offlineSpec = ModelCatalog.CATALOG.first()
+            val preservedInstalled = _ui.value.installedModelIds + "offline-core"
             _ui.update {
                 ShamiaUiState(
                     chatSessionId = freshSession,
@@ -1178,7 +1185,7 @@ class ShamiaViewModel(
                     telemetry = it.telemetry,
                     clockLabel = clockFormat(),
                     selectedModelId = offlineSpec.id,
-                    installedModelIds = setOf("offline-core"),
+                    installedModelIds = preservedInstalled,
                     permissions = store.loadPermissions(),
                     messages = listOf(buildWelcomeMessage(defaultIdentity, offlineSpec, freshSession)),
                     statusBanner = "All local data, notes, tasks, and memories wiped."

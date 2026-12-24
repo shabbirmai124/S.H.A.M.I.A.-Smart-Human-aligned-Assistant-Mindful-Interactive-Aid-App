@@ -95,7 +95,7 @@ object HardwareOptimizer {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        val ramGb = maxOf(2, Math.round(info.totalMem / (1024.0 * 1024.0 * 1024.0)).toInt())
+        val ramGb = maxOf(1, Math.round(info.totalMem / (1024.0 * 1024.0 * 1024.0)).toInt())
         val availRamMb = (info.availMem / (1024L * 1024L)).toInt().coerceAtLeast(256)
         val isLowMem = info.lowMemory || availRamMb < 420
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(4)
@@ -132,7 +132,7 @@ object HardwareOptimizer {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        val totalRamGb = maxOf(2, Math.round(info.totalMem / (1024.0 * 1024.0 * 1024.0)).toInt())
+        val totalRamGb = maxOf(1, Math.round(info.totalMem / (1024.0 * 1024.0 * 1024.0)).toInt())
         val availRamMb = (info.availMem / (1024L * 1024L)).toInt().coerceAtLeast(256)
         val isLowMemory = info.lowMemory || availRamMb < 450
         val isArm64 = isArm64Device()

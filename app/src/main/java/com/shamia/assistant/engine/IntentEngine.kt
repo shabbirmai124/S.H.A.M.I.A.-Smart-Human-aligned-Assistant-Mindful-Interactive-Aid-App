@@ -93,6 +93,7 @@ object IntentEngine {
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
 
         val relMatch = Regex("\\b(?:in|for)\\s+(\\d+)\\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\\b").find(lower)
+            ?: Regex("\\b(\\d+)\\s*(?:-|\\s)?(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\\b").find(lower)
         if (relMatch != null) {
             val amount = (relMatch.groupValues[1].toIntOrNull() ?: 5).coerceAtLeast(1)
             val unit = relMatch.groupValues[2]
@@ -337,7 +338,7 @@ object IntentEngine {
         }
 
         // 6. Add task
-        Regex("^(?:remember(?:\\s+to)?|add\\s+task|set\\s+task|new\\s+priority|remind\\s+me\\s+to|add\\s+priority)\\s*:?\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+        Regex("^(?:remember\\s+to|add\\s+task|set\\s+task|new\\s+priority|remind\\s+me\\s+to|add\\s+priority)\\s*:?\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
             val title = m.groupValues[1].trim()
             if (title.isNotEmpty()) {
                 val isHigh = lower.contains("urgent") || lower.contains("high")

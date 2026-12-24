@@ -84,4 +84,83 @@ class AgentLoopAndRegistryTest {
         assertEquals(listOf("6*7 = 42"), retryResult.observations)
         assertTrue(retryResult.trace.steps.any { it.phase == "REFLECT" && it.isRetry })
     }
+
+    @Test
+    fun rejectsOverflowingAlarmMinutes() = runTest {
+        val overflow = AgentToolRegistry.invokeTool(
+            request = ToolCallRequest("set_alarm", "{\"minutes\":4294967297}"),
+            notesProvider = { emptyList() },
+            onCreateNote = {},
+            webSearchEnabled = false
+        )
+        assertFalse(overflow.succeeded)
+    }
+
+    @Test
+    fun parsesTimerWithoutInOrForAndSeparatesRememberRouting() {
+        val parsed = com.shamia.assistant.engine.IntentEngine.parseAlarmRequest("set a 10 minute timer", 1_000_000L)
+        assertEquals(10, parsed.minutesFromNow)
+        assertEquals(600_000L, parsed.durationMillis)
+
+        val hyphenParsed = com.shamia.assistant.engine.IntentEngine.parseAlarmRequest("set a 15-minute alarm", 1_000_000L)
+        assertEquals(15, hyphenParsed.minutesFromNow)
+
+        val taskRes = com.shamia.assistant.engine.IntentEngine.matchLocalIntent(
+            input = "remember to buy milk",
+            addressAs = "",
+            controls = com.shamia.assistant.model.DeviceControlState(),
+            telemetry = com.shamia.assistant.model.DeviceTelemetry(),
+            tasks = emptyList(),
+            alarms = emptyList(),
+            routine = emptyList(),
+            syllabus = emptyList()
+        )
+        assertTrue(taskRes.handled)
+        assertTrue(taskRes.memoryMutation is com.shamia.assistant.engine.IntentEngine.MemoryMutation.AddTask)
+
+        val factRes = com.shamia.assistant.engine.IntentEngine.matchLocalIntent(
+            input = "remember that my exam is Friday",
+            addressAs = "",
+            controls = com.shamia.assistant.model.DeviceControlState(),
+            telemetry = com.shamia.assistant.model.DeviceTelemetry(),
+            tasks = emptyList(),
+            alarms = emptyList(),
+            routine = emptyList(),
+            syllabus = emptyList()
+        )
+        assertFalse(factRes.handled)
+        val (plan, calls) = AgentLoop.planFromPrompt("remember that my exam is Friday", webSearchEnabled = false)
+        assertTrue(plan.isNotEmpty())
+        assertEquals("create_note", calls.single().toolName)
+    }
+
+    @Test
+    fun builtInKnowledgeResolvesPythonKotlinAndSqlBeforeGenericChecklist() {
+        val py = com.shamia.assistant.engine.OfflineCompanion.generateReply(
+            input = "What is Python?",
+            addressAs = "",
+            fullName = "",
+            routine = emptyList(),
+            syllabus = emptyList()
+        )
+        assertTrue(py.text.contains("high-level, dynamically typed", ignoreCase = true))
+
+        val kt = com.shamia.assistant.engine.OfflineCompanion.generateReply(
+            input = "Tell me about Kotlin",
+            addressAs = "",
+            fullName = "",
+            routine = emptyList(),
+            syllabus = emptyList()
+        )
+        assertTrue(kt.text.contains("JetBrains", ignoreCase = true))
+
+        val sql = com.shamia.assistant.engine.OfflineCompanion.generateReply(
+            input = "SQL vs NoSQL",
+            addressAs = "",
+            fullName = "",
+            routine = emptyList(),
+            syllabus = emptyList()
+        )
+        assertTrue(sql.text.contains("Relational", ignoreCase = true))
+    }
 }
